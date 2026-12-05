@@ -45,11 +45,19 @@ class StoryPusher:
         from ..router.router import SceneRouter
         mode = config.get("mode", "main_story")
         sz_cfg = config.get("system_zero", {})
-        event_only = (mode == "system_zero" or sz_cfg.get("event_only", False))
-        pref = "event_only" if event_only else config.get("path_planning", {}).get("preference", "non_battle")
+        reroll_cfg = config.get("reroll", {})
+        event_only = (mode == "system_zero" and sz_cfg.get("event_only", True))
+        pref = "event_only" if event_only else config.get("path_planning", {}).get("preference", "adaptive")
         self.path_planner = PathPlanner(preference=pref, event_only=event_only)
         self.battle_mgr = BattleManager(self.ctx)
-        self.node_engine = NodeDecisionEngine(self.ctx, TargetManager(), config)
+        self.node_engine = NodeDecisionEngine(
+            self.ctx,
+            TargetManager(
+                target_cards=reroll_cfg.get("target_cards", []),
+                target_equipments=reroll_cfg.get("target_equipments", []),
+            ),
+            config,
+        )
         self.router = SceneRouter(
             self.ctx, config,
             story_pusher=self,
@@ -545,6 +553,7 @@ class StoryPusher:
         logger.info("【梦境模式】检测到战斗员处于「深层创伤」，已显示梦境模式 -> 点击左下角【治療中心】进行治疗...")
         # 优先通过 OCR 定位「治療中心」按钮
         targets = getattr(state, "targets", None) or []
+        corpus = " ".join(getattr(t, "text", "") or "" for t in targets)
         for t in targets:
             txt = getattr(t, "text", "") or ""
             if any(w in txt for w in ["治療中心", "治疗中心", "治療", "治疗"]):
@@ -553,6 +562,12 @@ class StoryPusher:
                     logger.info(f"【梦境模式】OCR 定位到【治療中心】按钮 (坐标: {rx:.3f}, {ry:.3f})，点击进入...")
                     self.ctx.input.click_rel(rx, ry, delay_after=1.5, label="【梦境模式】点击治療中心")
                     return True
+
+        # 若无治療中心（例如「透過按鍵可啟用夢境模式 / 一週內不再顯示 / 確認」弹窗），点击右下角【確認】
+        if any(w in corpus for w in ["一週內不再顯示", "一周内不再显示", "不再顯示", "不再显示", "不再示", "遇内", "透過", "啟用夢境模式", "启用梦境模式"]) and not any(w in corpus for w in ["治療中心", "治疗中心"]):
+            logger.info("【梦境模式】检测到常规梦境模式确认弹窗（无深层创伤治疗入口），点击右下角【確認】...")
+            self.ctx.input.click_area_rel(0.80, 0.84, 0.96, 0.92, delay_after=1.5, label="【梦境模式】確認")
+            return True
 
         # 视觉/固定坐标兜底：左下角浅绿色胶囊框 (0.088, 0.917)
         self.ctx.input.click_area_rel(0.05, 0.89, 0.16, 0.94, delay_after=1.5, label="【梦境模式】点击治療中心")

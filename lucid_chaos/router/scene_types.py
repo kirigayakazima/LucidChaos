@@ -21,6 +21,7 @@ class SceneType(Enum):
     CODEX_SELECT = "零号法典选择"     # 零号系统法典挑选（01/02/03号法典 + 進入）
     DREAM_MODE = "夢境模式"            # 梦境模式（深层创伤启动梦境，点击左下治疗中心）
     TREATMENT_CENTER = "治療中心"      # 治疗中心（选择受创战斗员并消除记忆）
+    GALAXY_DISASTER = "银河系灾害"     # 银河系灾害活动入口（如：雪上凝結的約定 -> 前往銀河系災害）
     UNKNOWN = "未知巡航"            # 未知过渡画面
 
 
@@ -50,12 +51,35 @@ SCENE_TO_SCREEN = {
     SceneType.CODEX_SELECT: ScreenState.MAP_NAVIGATION,
     SceneType.DREAM_MODE: ScreenState.MAP_NAVIGATION,
     SceneType.TREATMENT_CENTER: ScreenState.MAP_NAVIGATION,
+    SceneType.GALAXY_DISASTER: ScreenState.MAP_NAVIGATION,
     SceneType.UNKNOWN: ScreenState.UNKNOWN,
 }
 
 SCREEN_TO_SCENE = {v: k for k, v in SCENE_TO_SCREEN.items()}
 # 一个 ScreenState 可能对应多个 SceneType（如 MAP_NAVIGATION 同时对应外层选关与肉鸽选路），
 # 反查只用于诊断，取第一个即可。
+
+# 阶段作用域隔离：进入局内副本后，打分池只评估局内场景，避免外层入口规则在局内误抢占；
+# L1 文字锁定仍保持全局有效，通关/退回外层大厅时可立即切回 outer 阶段。
+OUTER_SCENES = {
+    SceneType.HOME_LOBBY,
+    SceneType.CHAOS_SELECT,
+    SceneType.SYSTEM_ZERO_LOBBY,
+    SceneType.CODEX_SELECT,
+    SceneType.GALAXY_DISASTER,
+    SceneType.DREAM_MODE,
+    SceneType.TREATMENT_CENTER,
+}
+
+DUNGEON_SCENES = {
+    SceneType.ROGUELIKE_MAP,
+    SceneType.EVENT_CHOICE,
+    SceneType.EPIPHANY_HERO,
+    SceneType.EPIPHANY_CARDS,
+    SceneType.BATTLE,
+    SceneType.CAMP_SHOP,
+    SceneType.EQUIP_ASSIGN,
+}
 
 
 # -------------------------------------------------------------
@@ -141,8 +165,8 @@ TEXT_LOCK_RULES = (
      "获得装备分配 -> 选择装备或分配给战斗员"),
     # 卡牌奖励战斗员分配：`卡牌` + `欲領取卡牌` + `戰鬥員`（三组强约束，防 3选1 选牌误伤）
     ((("卡牌", "卡牌樊", "卡牌奖", "卡牌獎勵", "卡牌奖励"),
-      ("欲領取卡牌", "欲领取卡牌", "領取卡牌", "领取卡牌", "撑欲取卡牌", "撐欲取卡牌", "欲領取", "欲领取"),
-      ("戰鬥員", "战斗员", "戰斗員", "載", "载", "戟国眞")), SceneType.EQUIP_ASSIGN,
+      ("欲領取卡牌", "欲领取卡牌", "領取卡牌", "领取卡牌", "撑欲取卡牌", "撐欲取卡牌", "欲領取", "欲领取", "欲颂取卡牌", "欲頌取卡牌", "颂取卡牌", "頌取卡牌", "欲取卡牌"),
+      ("戰鬥員", "战斗员", "戰斗員", "載", "载", "戟国眞", "国眞", "國真", "國眞", "140pt")), SceneType.EQUIP_ASSIGN,
      "卡牌奖励分配 -> 选择有效战斗员收下卡牌并确认"),
     # 装备重铸 / 神之锤：必须命中标题/专属核心词(`重鑄裝備`/`神之錘`/`使用神之`) + 系统控制项(`120pt`/`重新整理`/`決定`/`欲套用`/`強化的裝備`)
     ((("重鑄裝備", "重装备", "重装備", "神之錘", "神之锤", "神之鈺", "神之槌", "使用神之"),
@@ -151,6 +175,22 @@ TEXT_LOCK_RULES = (
     # 卡厄思分支选择：`卡厄思顯現` + `零號系統`
     ((("卡厄思顯現", "卡厄思显现"), ("零號系統", "零号系统", "零号系統", "零號系统")), SceneType.CHAOS_SELECT,
      "卡厄思分支选择 -> 点击零号系统"),
+    # 新赛季/银河系灾害介绍弹窗（如：新賽季 + 賽季威力/賽季組成元素/賽季限定/新紀錄 -> 点底部中央【確認】）
+    ((("新賽季", "新赛季", "賽季威力", "赛季威力", "賽季限定", "赛季限定", "賽季組成", "赛季组成"),
+      ("賽季威力", "赛季威力", "賽季限定", "赛季限定", "賽季組成", "赛季组成", "新紀錄", "新纪录")), SceneType.GALAXY_DISASTER,
+     "新赛季介绍弹窗 -> 点击底部中央【確認】"),
+    # 银河系灾害卡厄思难度选择（如：難度 + 探索度/獎勵資訊/再次觀測/天上防護牆 + 進入 -> 点击右下【進入】）
+    ((("難度", "难度", "探索度", "獎勵資訊", "奖励资讯", "再次觀測", "再次观测", "天上防護牆", "天上防护墙"),
+      ("進入", "进入")), SceneType.GALAXY_DISASTER,
+     "银河系灾害难度选择 -> 点击右下【進入】"),
+    # 银河系灾害主地图（雪上凝結主界面：含 賽季資訊/星雲扭曲/銀河徽章/環境變數 -> 点击【卡厄思】）
+    ((("雪上凝結", "雪上凝结", "雪凝", "銀河系災害", "银河系灾害", "銀河系害"),
+      ("賽季資訊", "赛季资讯", "星雲扭曲", "星云扭曲", "銀河徽章", "银河徽章", "環境變數", "环境变量", "大龜裂", "大龟裂")), SceneType.GALAXY_DISASTER,
+     "银河系灾害主地图 -> 点击【卡厄思】"),
+    # 银河系灾害活动入口（如：雪上凝結的約定 -> 前往銀河系災害）
+    ((("雪上凝結", "雪上凝结", "雪凝結", "雪凝结", "銀河系災害", "银河系灾害", "河系陰害"),
+      ("前往銀河系", "前往银河系", "前往銀河", "前往银河", "推薦活動", "推荐活动", "定期活動", "定期活动", "活動說明", "活动说明")), SceneType.GALAXY_DISASTER,
+     "银河系灾害活动页 -> 点击【前往銀河系災害】"),
     # 游戏主界面大厅：必须同时命中大厅专属右侧栏(`方舟都市`/`救援`) + 核心模式(`卡厄思`/`出擊`/`模擬`/`戰鬥員`) + 大厅状态(/240/快捷键/版本活动)
     ((("方舟都市", "救援"),
       ("卡厄思", "出擊", "出击", "出擎", "模擬", "模拟", "模凝", "戰鬥員", "战斗员"),

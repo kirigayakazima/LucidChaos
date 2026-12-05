@@ -99,7 +99,7 @@ class ScreenObserver:
             )
 
         # 3. Check Victory / Settlement / Post-battle Loot (排除全力战等非结算界面)
-        is_all_out = any(w in text_corpus for w in ["全力", "通關配置", "通关配置", "巨像", "阿巴爾克", "阿巴尔克", "準備戰鬥", "准备战斗"])
+        is_all_out = any(w in text_corpus for w in ["全力", "通關配置", "通关配置", "巨像", "阿巴爾克", "阿巴尔克", "準備戰鬥", "准备战斗", "探索度", "獎勵資訊", "奖励资讯", "再次觀測", "再次观测", "賽季資訊", "赛季资讯", "天上防護牆", "天上防护墙"])
         is_settlement = (not is_all_out) and (has_orange_btn or 
                          has_purple_btn or
                          any(w in text_corpus for w in ["戰鬥結束", "战斗结束", "胜利", "勝利", "獲得分數", "战斗分数", "点击任意", "确定", "确认", "確定", "確認", "獎勵", "奖励"]))
@@ -117,7 +117,7 @@ class ScreenObserver:
 
         # 3. Check Battle State
         # Indicators: "EP", "回合", "連鎖結晶", or skill counts like "01/10"
-        is_lobby = any(w in text_corpus for w in ["方舟都市", "救援", "Seasonal", "機率提升", "机率提升"]) or (
+        is_lobby = any(w in text_corpus for w in ["方舟都市", "救援", "Seasonal", "機率提升", "机率提升", "新賽季", "新赛季", "賽季威力", "赛季威力", "賽季限定", "赛季限定", "賽季資訊", "赛季资讯", "星雲扭曲", "星云扭曲", "銀河徽章", "银河徽章"]) or (
             "/240" in text_corpus and any(w in text_corpus for w in ["卡厄思", "故事", "出擊", "出击", "模擬", "模拟"])
         )
         is_battle = (not is_lobby) and ("EP" in text_corpus or 
@@ -142,8 +142,9 @@ class ScreenObserver:
                 elements=elements
             )
 
-        # 5. Check Shop (德朗商店)
-        is_shop = any(w in text_corpus for w in ["德朗", "商店", "购买", "删卡", "金币"])
+        # 5. Check Shop (德朗商店) - 排除活动页的“補給商店”
+        is_galaxy_event = any(w in text_corpus for w in ["補給商店", "补给商店", "前往銀河系", "前往银河系", "雪上凝結", "雪上凝结", "銀河系災害", "银河系灾害"])
+        is_shop = (not is_galaxy_event) and any(w in text_corpus for w in ["德朗", "商店", "购买", "删卡", "金币"])
         if is_shop:
             return _state(
                 screen=ScreenState.SHOP,

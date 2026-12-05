@@ -216,6 +216,15 @@ class SceneEvaluators:
             return 0.0, {"veto": "battle_hand_row", "hand_edge": round(hand_edge, 4),
                          "choice_count": len(choice_targets)}
 
+        # Veto: 局内事件对白台词（右下角有 SPACE 推进提示且无选项关键字 -> 应由剧情对白按 SPACE 推进，不该按 1）
+        has_space_hint = any(
+            (getattr(t, "text", "") or "").strip().upper() == "SPACE"
+            and t.center_rel[0] >= 0.85 and t.center_rel[1] >= 0.80
+            for t in ocr_targets
+        )
+        if has_space_hint and not has_choice_text:
+            score -= 55.0
+
         return max(0.0, min(100.0, score)), {"choice_count": len(choice_targets),
                                              "hand_edge": round(hand_edge, 4)}
 
@@ -441,7 +450,10 @@ class SceneEvaluators:
     def eval_camp_shop(cls, img_bgr: np.ndarray, text_corpus: str, ocr_targets: list) -> Tuple[float, Dict[str, Any]]:
         score = 0.0
 
-        if any(k in text_corpus for k in ["休息 (免費)", "休息(免費)", "安全區域", "安全区", "德朗商店"]):
+        if any(k in text_corpus for k in ["休息 (免費)", "休息(免費)", "安全區域", "安全区", "德朗商店"]) or (
+            any(k in text_corpus for k in ["移除卡牌", "剩餘次數", "剩余次数"])
+            and any(k in text_corpus for k in ["離開", "离开", "免費", "免费", "特價", "特价"])
+        ):
             score += 85.0
         elif any(k in text_corpus for k in ["HP恢復", "HP恢复", "壓力恢復", "压力恢复"]) and any(k in text_corpus for k in ["確認", "确认", "取消"]):
             score += 90.0
@@ -602,6 +614,15 @@ class SceneEvaluators:
         choice_lines = [t for t in ocr_targets if 0.65 <= t.center_rel[1] <= 0.95]
         if len(dialog_lines) >= 1 and len(choice_lines) == 0 and score < 50:
             score += 55.0
+
+        # Feature 3b: 右下角出现 SPACE 推进提示（如肉鸽事件台词字幕，背景亮且文字在底部，无选项关键字）
+        has_space_hint = any(
+            (getattr(t, "text", "") or "").strip().upper() == "SPACE"
+            and t.center_rel[0] >= 0.85 and t.center_rel[1] >= 0.80
+            for t in ocr_targets
+        )
+        if has_space_hint and score < 60:
+            score += 75.0
 
         # Feature 4（真机新增）：**黑底白字的剧情演出**。
         # 这游戏的剧情文本就是黑底白字，整图亮度跟"淡入淡出全黑帧"几乎一样

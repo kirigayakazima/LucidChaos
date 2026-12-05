@@ -40,6 +40,13 @@ SCENE_NAMES_CN = {
     "STAGE_MAP": "主线关卡大地图",
     "CUTSCENE_DIALOG": "主线剧情演出",
     "SETTLEMENT_LOOT": "战利品结算",
+    "GALAXY_DISASTER": "银河系灾害",
+    "DREAM_MODE": "梦境模式",
+    "TREATMENT_CENTER": "治疗中心",
+    "DAILY": "一键清日常",
+    "MATERIAL_FARM": "刷材料",
+    "VIRTUAL_TACTICAL": "虚拟战术模拟",
+    "HYPERSPACE_BASIN": "超空间流域",
     "UNKNOWN": "识别中/过渡帧",
 }
 

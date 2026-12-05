@@ -125,22 +125,37 @@ class BattleManager:
         if tpl is None or img_bgr is None or img_bgr.size == 0:
             return []
         h, w = img_bgr.shape[:2]
-        # 只查手牌带上半部（费用徽章所在），多尺度匹配
-        x1, x2 = int(0.15 * w), int(0.85 * w)
-        y1, y2 = int(0.70 * h), int(0.86 * h)
-        band = img_bgr[y1:y2, x1:x2]
-        hits = []
-        for s in (0.85, 0.95, 1.0, 1.05, 1.15):
-            ts = cv2.resize(tpl, (0, 0), fx=s, fy=s)
-            if band.shape[0] < ts.shape[0] or band.shape[1] < ts.shape[1]:
+        content_h = int(round(w * 9.0 / 16.0))
+        y_off = max(0, (h - content_h) // 2) if h > content_h + 4 else 0
+        if y_off == 0:
+            content_h = h
+
+        # 只查手牌带上半部（费用徽章所在），灰度 + 多尺度全匹配 + X 轴 NMS
+        x1, x2 = int(0.18 * w), int(0.82 * w)
+        y1, y2 = max(0, y_off + int(0.66 * content_h)), min(h, y_off + int(0.86 * content_h))
+        band_gray = cv2.cvtColor(img_bgr[y1:y2, x1:x2], cv2.COLOR_BGR2GRAY)
+        tpl_gray = cv2.cvtColor(tpl, cv2.COLOR_BGR2GRAY)
+        base_scale = content_h / 1440.0
+        candidates = []
+        for s in (0.90, 1.0, 1.10):
+            ts = cv2.resize(tpl_gray, (0, 0), fx=base_scale * s, fy=base_scale * s)
+            if ts.shape[0] < 6 or ts.shape[1] < 6:
                 continue
-            res = cv2.matchTemplate(band, ts, cv2.TM_CCOEFF_NORMED)
-            _, mv, _, ml = cv2.minMaxLoc(res)
-            if mv >= 0.72:
-                hits.append((x1 + ml[0] + ts.shape[1] // 2, mv))
+            if band_gray.shape[0] < ts.shape[0] or band_gray.shape[1] < ts.shape[1]:
+                continue
+            res = cv2.matchTemplate(band_gray, ts, cv2.TM_CCOEFF_NORMED)
+            ys, xs = np.where(res >= 0.76)
+            for yy, xx in zip(ys, xs):
+                cx_rel = (x1 + xx + ts.shape[1] // 2) / w
+                candidates.append((float(res[yy, xx]), cx_rel))
+        candidates.sort(reverse=True)
+        hits_rx = []
+        for _score, cx_rel in candidates:
+            if all(abs(cx_rel - krx) > 0.04 for krx in hits_rx):
+                hits_rx.append(cx_rel)
         out = []
-        for cx, _score in hits:
-            nearest = min(card_positions, key=lambda c: abs(c["rx"] - cx / w))
+        for cx_rel in hits_rx:
+            nearest = min(card_positions, key=lambda c: abs(c["rx"] - cx_rel))
             if nearest["index"] not in out:
                 out.append(nearest["index"])
         return out
@@ -149,7 +164,59 @@ class BattleManager:
         self.ctx = ctx
         self.round_count = 0
         self.hero_rot_idx = 0
+        self._auto_try_fails = 0
+        self._auto_was_active = False
+        self._speed_2x_cooldown = 0
         self._load_lock_template()
+
+    def ensure_battle_speed_2x(self, raw_img: np.ndarray, state: Optional[GameState] = None) -> bool:
+        """
+        确保战斗内右上角 ⏩ (CTRL) 2X 倍速开启。
+        仅在 state.targets 的右上角识别到 `CTRL` 字样且其上方图标未呈金色高亮时才按 CTRL（切换型按键，带冷却防误关）。
+        """
+        if raw_img is None or raw_img.size == 0:
+            return False
+        if self._speed_2x_cooldown > 0:
+            self._speed_2x_cooldown -= 1
+            return False
+
+        ctrl_pos = None
+        for t in (getattr(state, "targets", None) or []):
+            text = (getattr(t, "text", "") or "").upper()
+            if "CTRL" not in text:
+                continue
+            rx, ry = getattr(t, "center_rel", (None, None))
+            if rx is not None and ry is not None and rx >= 0.78 and ry <= 0.16:
+                ctrl_pos = (rx, ry)
+                break
+        if ctrl_pos is None:
+            return False
+
+        h, w = raw_img.shape[:2]
+        content_h = int(round(w * 9.0 / 16.0))
+        if h <= content_h + 4:
+            content_h = h
+
+        cx_px = int(ctrl_pos[0] * w)
+        cy_px = int(ctrl_pos[1] * h)
+        r_x1 = max(0, cx_px - int(0.025 * w))
+        r_x2 = min(w, cx_px + int(0.025 * w))
+        r_y1 = max(0, cy_px - int(0.060 * content_h))
+        r_y2 = min(h, cy_px + int(0.015 * content_h))
+        crop = raw_img[r_y1:r_y2, r_x1:r_x2]
+        if crop.size == 0:
+            return False
+
+        hsv = cv2.cvtColor(crop, cv2.COLOR_BGR2HSV)
+        mask_gold = cv2.inRange(hsv, np.array([12, 60, 120]), np.array([32, 255, 255]))
+        gold_count = int(np.count_nonzero(mask_gold))
+        if gold_count >= 40:
+            return False
+
+        logger.info("【战斗加速】检测到右上角 ⏩(CTRL) 未开启2X，按 CTRL 激活倍速...")
+        self.ctx.input.tap_action("toggle_speed", delay_after=0.35, label="【战斗加速】2X(CTRL键)")
+        self._speed_2x_cooldown = 4
+        return True
 
     @classmethod
     def _load_lock_template(cls):
@@ -158,6 +225,34 @@ class BattleManager:
         # 统一走全项目共用的模板库（原来这里是唯一一个「每次调用都读盘」的加载器）
         from ..core.template_bank import BANK
         cls._tpl_lock_cache = BANK.get("auto_locked.png")
+
+    @staticmethod
+    def _locate_auto_roi(raw_img: np.ndarray) -> Tuple[int, int, int, int, float, int]:
+        """
+        Return (x1, y1, x2, y2, rx_center, ry_center_px) for the native AUTO (⚔ R) button.
+        Supports both 3-button HUD (⚔ R @0.830, ⏩ CTRL @0.894, ≡ Q @0.958) and
+        legacy 2-button HUD (⚔ R @0.879, ≡ Q @0.958), with 16:10 letterbox adjustment.
+        """
+        h, w = raw_img.shape[:2]
+        content_h = int(round(w * 9.0 / 16.0))
+        y_off = max(0, (h - content_h) // 2) if h > content_h + 4 else 0
+        if y_off == 0:
+            content_h = h
+        y1_a = y_off + int(0.020 * content_h)
+        y2_a = y_off + int(0.088 * content_h)
+        ry_auto = (y_off + 0.052 * content_h) / h
+
+        # Probe rx 0.805..0.855: occupied only when 3-button layout shifts ⚔ R left of ⏩ CTRL
+        left_slot = raw_img[y1_a:y2_a, int(0.805 * w):int(0.855 * w)]
+        if left_slot.size > 0:
+            gray_l = cv2.cvtColor(left_slot, cv2.COLOR_BGR2GRAY)
+            hsv_l = cv2.cvtColor(left_slot, cv2.COLOR_BGR2HSV)
+            gold_l = cv2.inRange(hsv_l, np.array([12, 60, 120]), np.array([32, 255, 255]))
+            occupied = np.count_nonzero((gray_l > 180) | (gold_l > 0)) / float(left_slot.shape[0] * left_slot.shape[1])
+            if occupied >= 0.015:
+                return int(0.805 * w), y1_a, int(0.855 * w), y2_a, 0.830, ry_auto
+
+        return int(0.855 * w), y1_a, int(0.905 * w), y2_a, 0.879, ry_auto
 
     def inspect_auto_battle_status(self, raw_img: np.ndarray) -> str:
         """
@@ -177,22 +272,32 @@ class BattleManager:
             return 'UNKNOWN'
 
         h, w = raw_img.shape[:2]
-        crop = raw_img[int(0.025 * h):int(0.085 * h), int(0.855 * w):int(0.905 * w)]
-        if crop.size == 0:
-            return 'UNKNOWN'
+        # 16:10 / taller aspect windows render a 16:9 viewport vertically centered with letterboxing bars.
+        content_h = int(round(w * 9.0 / 16.0))
+        y_off = max(0, (h - content_h) // 2) if h > content_h + 4 else 0
+        if y_off == 0:
+            content_h = h
 
-        # 1. 被锁？(auto_locked.png 模板)
+        # 1. 被锁？(auto_locked.png 模板; 虚拟战术模拟等场景右上角图标会左移到 0.80~0.915)
         self._load_lock_template()
         if self._tpl_lock_cache is not None:
-            scale = h / 576.0
+            y1_l = y_off + int(0.015 * content_h)
+            y2_l = y_off + int(0.105 * content_h)
+            crop_lock = raw_img[y1_l:y2_l, int(0.800 * w):int(0.915 * w)]
+            scale = content_h / 576.0
             ts_lock = cv2.resize(self._tpl_lock_cache, (0, 0), fx=scale, fy=scale)
-            if crop.shape[0] >= ts_lock.shape[0] and crop.shape[1] >= ts_lock.shape[1]:
-                res_lock = cv2.matchTemplate(crop, ts_lock, cv2.TM_CCOEFF_NORMED)
+            if crop_lock.size > 0 and crop_lock.shape[0] >= ts_lock.shape[0] and crop_lock.shape[1] >= ts_lock.shape[1]:
+                res_lock = cv2.matchTemplate(crop_lock, ts_lock, cv2.TM_CCOEFF_NORMED)
                 _, mv_lock, _, _ = cv2.minMaxLoc(res_lock)
                 if mv_lock >= 0.70:
                     return 'LOCKED'
 
-        # 2. 已开启？只认**强金色高亮**
+        # 2. 已开启？仅检测真实 ⚔ R (AUTO) 按钮区域，绝不与旁边的 ⏩(CTRL) 混淆
+        x1_a, y1_a, x2_a, y2_a, _rx_auto, _ry_auto = self._locate_auto_roi(raw_img)
+        crop = raw_img[y1_a:y2_a, x1_a:x2_a]
+        if crop.size == 0:
+            return 'UNKNOWN'
+
         hsv = cv2.cvtColor(crop, cv2.COLOR_BGR2HSV)
         mask_gold = cv2.inRange(hsv, np.array([12, 60, 120]), np.array([32, 255, 255]))
         gold_count = int(np.count_nonzero(mask_gold))
@@ -269,7 +374,7 @@ class BattleManager:
         is_hero_screen = self.is_epiphany_hero_screen(raw_img, state)
         kind_label = "选人" if is_hero_screen else "选牌"
 
-        # 如果是选牌界面且未发生卡死，优先检测并选择「神闪」强化卡牌
+        # 如果是选牌界面且未发生卡死，优先检测并选择「神闪」强化卡牌；其次按配队构建词条优选
         if not is_hero_screen and stuck == 0 and raw_img is not None:
             from ..core.features import detect_god_epiphany_card
             god_slot, god_det = detect_god_epiphany_card(raw_img)
@@ -282,6 +387,24 @@ class BattleManager:
                     f"卡牌 #{god_slot} 带有金色专属包边 (得分={god_det['gold']:.0f}) -> "
                     f"最高优先级选定第 {god_slot} 张神闪卡牌 (键盘 {god_slot} 号键)..."
                 )
+            elif state is not None:
+                cfg = getattr(self.ctx, "config", None) or {}
+                from .target_manager import TargetManager, resolve_build_preferences
+                bp = resolve_build_preferences(cfg)
+                if bp.get("enabled", True) and cfg.get("mode") == "galaxy_disaster":
+                    card_cols = [(0.10, 0.37), (0.37, 0.63), (0.63, 0.90)]
+                    best_idx, best_score, best_hits = TargetManager.pick_best_column(
+                        getattr(state, "targets", None) or [],
+                        card_cols,
+                        bp.get("epiphany_keywords", {}) or {},
+                        y_range=(0.15, 0.86),
+                    )
+                    if best_idx is not None and best_score > 0:
+                        slot_idx = best_idx
+                        slot_num, area, cx, cy = hero_coords[slot_idx]
+                        logger.info(
+                            f"【灵光一闪·智能配卡】第 {slot_num} 张卡命中配队构建词条 {best_hits} (得分={best_score}) -> 优先选定第 {slot_num} 号位！"
+                        )
 
         if stuck > 0:
             logger.warning(
@@ -358,40 +481,89 @@ class BattleManager:
 
     @classmethod
     def is_card_discover_screen(cls, raw_img: Optional[np.ndarray] = None, state: Optional[GameState] = None) -> bool:
-        """Check if in-combat card discovery / generation selection modal is visible."""
+        """Check if in-combat card discovery / generation or hand-row discard selection modal is visible."""
         text_corpus = " ".join(state.raw_texts) if state else ""
-        return (
+        if any(w in text_corpus for w in ["卡牌獎勵", "卡牌奖励", "卡牌奖", "140pt", "無法獲得", "無法得",
+                                         "取消選擇", "取消選", "取消撑", "取消选择", "使用卡牌"]):
+            return False
+        targets = getattr(state, "targets", None) or []
+        has_hide_btn = any(
+            (getattr(t, "text", "") or "").strip() in ("隱藏", "隐藏")
+            and getattr(t, "center_rel", (0.0, 1.0))[1] < 0.30
+            for t in targets
+        )
+        has_prompt_marker = (
             any(w in text_corpus for w in [
                 "欲產生", "欲产生", "欲生成", "欲保留", "欲檢索", "欲检索",
-                "欲丟棄", "欲丢弃", "欲消耗", "欲抽取", "欲領取", "欲领取",
+                "欲丟棄", "欲丢弃", "欲消耗", "欲抽取",
+                "丟棄", "丢弃", "丟葉", "丢葉", "想要丟", "想要丢",
                 "產生的卡牌", "产生的卡牌", "生成的卡牌", "保留的卡牌", "檢索的卡牌", "检索的卡牌"
             ]) or (
                 any(w in text_corpus for w in ["最多", "最少"]) and any(w in text_corpus for w in ["卡牌", "卡", "牌"])
             ) or (
                 any(w in text_corpus for w in ["0/1", "0 / 1", "0/2", "0 / 2", "0/3", "0 / 3"])
-                and any(w in text_corpus for w in ["ENTER", "選擇", "选择"])
+                and (has_hide_btn or any(w in text_corpus for w in ["全選", "全选", "請選擇", "请选择"]))
                 and not any(w in text_corpus for w in ["0/4", "補充", "凭证", "憑證"])
             )
-        ) and any(w in text_corpus for w in ["ENTER", "選擇", "选择", "確認", "确认", "隱藏", "隐藏"])
+        )
+        has_action_btn = has_hide_btn or any(w in text_corpus for w in ["ENTER", "選擇", "选择", "確認", "确认"])
+        return has_prompt_marker and has_action_btn
 
     def handle_card_discover_selection(self, raw_img: Optional[np.ndarray] = None, state: Optional[GameState] = None) -> bool:
-        """Handle in-combat card discovery / generation selection modal."""
-        import re
+        """Handle in-combat card discovery / generation or hand-row discard/select modal."""
         text_corpus = " ".join(state.raw_texts) if state else ""
         ocr_targets = getattr(state, "targets", None) or []
-        logger.info("【战斗选牌】检测到局内卡牌产生/检索选择弹窗（请选择欲产生的卡牌）...")
 
         need_count = 1
-        m_count = re.search(r'最多\s*(\d+)\s*[张張]', text_corpus) or re.search(r'0\s*/\s*(\d+)', text_corpus)
+        m_count = (
+            re.search(r'最多\s*(\d+)\s*[张張]', text_corpus)
+            or re.search(r'[請请]選[擇择]\s*(\d+)\s*[张張]', text_corpus)
+            or re.search(r'0\s*/\s*(\d+)', text_corpus)
+        )
         if m_count:
             try:
                 need_count = max(1, min(5, int(m_count.group(1))))
             except Exception:
                 need_count = 1
 
+        is_hand_select = (
+            any(w in text_corpus for w in ["丟棄", "丢弃", "丟葉", "丢葉", "想要丟", "想要丢", "棄牌", "弃牌", "全選", "全选"])
+            or bool(re.search(r'\d{1,2}\s*/\s*10', text_corpus))
+        )
+
+        if is_hand_select:
+            logger.info(f"【战斗选牌·手牌】检测到手牌选择弹窗（需选 {need_count} 张），从底部手牌区选牌...")
+            card_xs = []
+            if ocr_targets:
+                raw_xs = sorted([
+                    t.center_rel[0] for t in ocr_targets
+                    if 0.68 <= t.center_rel[1] <= 0.90 and 0.20 <= t.center_rel[0] <= 0.80
+                ])
+                clusters = []
+                for x in raw_xs:
+                    if not clusters or abs(x - clusters[-1][-1]) > 0.065:
+                        clusters.append([x])
+                    else:
+                        clusters[-1].append(x)
+                card_xs = [float(np.mean(c)) for c in clusters if len(c) >= 1]
+            default_hand_xs = [0.250, 0.340, 0.430, 0.520, 0.610, 0.700]
+            target_xs = card_xs if len(card_xs) >= need_count else default_hand_xs
+            for idx in range(min(need_count, len(target_xs))):
+                click_x = target_xs[idx]
+                click_y = 0.810
+                logger.info(f"【战斗选牌·手牌】点击选中第 {idx + 1} 张 (坐标: {click_x:.3f}, {click_y:.3f})...")
+                self.ctx.input.click_rel(click_x, click_y, delay_after=0.35, label=f"【战斗选牌·手牌】第{idx+1}张")
+                time.sleep(0.2)
+            time.sleep(0.3)
+            logger.info("【战斗选牌·手牌】手牌已选择，按 ENTER 确认...")
+            if not self.ctx.input.tap_action("confirm", delay_after=1.2, label="【战斗选牌·手牌】ENTER确认"):
+                self.ctx.input.click_rel(0.930, 0.835, delay_after=1.2, label="【战斗选牌·手牌】点击確認")
+            return True
+
+        logger.info("【战斗选牌】检测到局内卡牌产生/检索选择弹窗（请选择欲产生的卡牌）...")
         card_xs = []
         if ocr_targets:
-            raw_xs = sorted([t.center_rel[0] for t in ocr_targets if 0.22 <= t.center_rel[1] <= 0.65 and 0.05 <= t.center_rel[0] <= 0.95])
+            raw_xs = sorted([t.center_rel[0] for t in ocr_targets if 0.22 <= t.center_rel[1] <= 0.65 and 0.18 <= t.center_rel[0] <= 0.85])
             clusters = []
             for x in raw_xs:
                 if not clusters or abs(x - clusters[-1][-1]) > 0.08:
@@ -417,13 +589,51 @@ class BattleManager:
         self.ctx.input.click_rel(0.891, 0.931, delay_after=1.0, label="【战斗选牌】点击橙色選擇")
         return True
 
-    def play_round(self, state: GameState, raw_img: Optional[np.ndarray] = None) -> bool:
+    @classmethod
+    def is_trial_guide_modal(cls, raw_img: Optional[np.ndarray] = None, state: Optional[GameState] = None) -> bool:
+        """
+        识别虚拟战术模拟等体验关卡开局/切换角色弹出的「角色指南 / 战斗员说明」全屏弹窗（右上角有 [X] 关闭按钮）。
+        """
+        text_corpus = " ".join(getattr(state, "raw_texts", None) or [])
+        if not text_corpus or "EP" in text_corpus or "/10" in text_corpus:
+            return False
+        if any(k in text_corpus for k in ["推薦活動", "推荐活动", "虛擬戰術模擬", "虚拟战术模拟", "開始體驗", "开始体验", "前往救援", "MVP", "勝利", "胜利", "獲得道具", "获得道具"]):
+            return False
+        if any(k in text_corpus for k in ["卡牌費用反應", "卡牌费用反应", "疊加上限增加", "叠加上限增加"]):
+            return True
+        markers = [
+            "心靈術士", "心灵术士", "決鬥家", "决斗家", "先鋒", "先锋",
+            "控場師", "控场师", "遊俠", "游侠", "輔助", "辅助",
+            "攻擊型", "攻擎型", "攻击型", "強化型", "强化型", "防禦型", "防御型", "輔助型", "辅助型",
+            "高費用", "高费用", "疊加上限", "叠加上限", "戰鬥員", "战斗员", "說明", "说明", "獲取", "获取",
+        ]
+        hits = sum(1 for m in markers if m in text_corpus)
+        return hits >= 2
+
+    def close_trial_guide_modal(self, raw_img: Optional[np.ndarray] = None) -> bool:
+        """关闭体验关卡「角色指南」弹窗（点击右上角 [X]，兼容 16:10 黑边窗口）。"""
+        img = raw_img if raw_img is not None else (self.ctx.capture.capture() if getattr(self.ctx, "capture", None) else None)
+        if img is not None and getattr(img, "size", 0) > 0:
+            h, w = img.shape[:2]
+            content_h = int(round(w * 9.0 / 16.0))
+            y_off = max(0, (h - content_h) // 2) if h > content_h + 4 else 0
+            if y_off == 0:
+                content_h = h
+            ry_close = (y_off + 0.048 * content_h) / h
+        else:
+            ry_close = 0.095
+        logger.info(f"【体验关】检测到角色指南弹窗，点击右上角 [X] (0.958, {ry_close:.3f}) 关闭...")
+        self.ctx.input.click_rel(0.958, ry_close, delay_after=1.2, label="【体验关】关闭角色指南[X]")
+        return True
+
+    def play_round(self, state: GameState, raw_img: Optional[np.ndarray] = None,
+                   force_manual: bool = False, allow_enhance: bool = False) -> bool:
         """
         Execute one complete combat turn:
         1. Checks Auto Battle button:
            - If ACTIVE: DO NOT take over, let game native auto fight!
            - If INACTIVE: Click to activate.
-           - If LOCKED: Execute manual intelligent card play.
+           - If LOCKED (or force_manual / consecutive failures): Execute manual intelligent card play.
         """
         self.round_count += 1
         if raw_img is None:
@@ -453,36 +663,90 @@ class BattleManager:
             return self.handle_attack_enter(raw_img, state)
 
         # -------------------------------------------------------------
+        # 0d. Ensure 2X Battle Speed (CTRL) if visible and inactive
+        # -------------------------------------------------------------
+        self.ensure_battle_speed_2x(raw_img, state)
+
+        # -------------------------------------------------------------
+        # 0e. Recover if a previous action left an ENTER / ESC cancel confirmation modal open
+        # -------------------------------------------------------------
+        if "ESC" in text_corpus and any(w in text_corpus for w in ("取消選擇", "取消選", "取消撑", "取消选择")):
+            logger.warning("【战斗自救】检测到未取消的选牌/确认提示（ESC 取消選擇）-> 按 ESC 退出")
+            self.ctx.input.tap_action("cancel", delay_after=0.6, label="【战斗自救】取消選擇(ESC)")
+            return True
+
+        # -------------------------------------------------------------
         # 1. Check Native Auto Battle Status
         # -------------------------------------------------------------
-        auto_status = self.inspect_auto_battle_status(raw_img)
+        if force_manual:
+            auto_status = 'LOCKED'
+        else:
+            auto_status = self.inspect_auto_battle_status(raw_img)
 
         if auto_status == 'ACTIVE':
+            self._auto_try_fails = 0
+            self._auto_was_active = True
             logger.info("【战斗托管】原生【自动战斗】运行中 (金色高亮)，脚本处于观战状态...")
             time.sleep(1.5)
             return True
 
         if auto_status == 'INACTIVE':
-            logger.info("【战斗状态】检测到原生【自动战斗】未激活，正在激活 AUTO...")
-            # 1. 优先点击右上角 AUTO 图标 (rx: 0.879, ry: 0.052)
-            self.ctx.input.click_rel(0.879, 0.052, delay_after=0.6, label="【战斗】激活AUTO(点击)")
-            recheck_img = self.ctx.capture.capture()
-            if recheck_img is not None and self.inspect_auto_battle_status(recheck_img) == 'ACTIVE':
-                logger.info("【战斗托管】成功激活原生【自动战斗】！由游戏原生托管出牌，脚本处于观战状态...")
-                time.sleep(1.5)
-                return True
+            # 防动画闪烁误切换：若上一帧还是 ACTIVE，先等 0.6s 复检一次，避免单帧暗掉时把 AUTO 关掉
+            if self._auto_was_active:
+                time.sleep(0.6)
+                recheck = self.ctx.capture.capture()
+                if recheck is not None:
+                    st2 = self.inspect_auto_battle_status(recheck)
+                    if st2 == 'ACTIVE':
+                        self._auto_try_fails = 0
+                        logger.info("【战斗托管】原生【自动战斗】运行中 (复检恢复高亮)...")
+                        time.sleep(1.0)
+                        return True
+                    if st2 == 'LOCKED':
+                        auto_status = 'LOCKED'
+                    raw_img = recheck
 
-            # 2. 若点击未生效，尝试 R 快捷键
-            self.ctx.input.tap_action("auto_battle", delay_after=0.6, label="【战斗】激活AUTO(R键)")
+        if auto_status == 'INACTIVE':
+            logger.info("【战斗状态】检测到原生【自动战斗】未激活，正在激活 AUTO...")
+            _x1, _y1, _x2, _y2, rx_auto, ry_auto = self._locate_auto_roi(raw_img)
+
+            # 1. 优先点击真实的 ⚔ AUTO 图标（绝不点到旁边的 ⏩ CTRL）
+            self.ctx.input.click_rel(rx_auto, ry_auto, delay_after=0.6, label="【战斗】激活AUTO(点击)")
             recheck_img = self.ctx.capture.capture()
             if recheck_img is not None:
-                new_status = self.inspect_auto_battle_status(recheck_img)
-                if new_status == 'ACTIVE':
-                    logger.info("【战斗托管】成功激活原生【自动战斗】(R键)！由游戏原生托管出牌，脚本处于观战状态...")
+                st_after_click = self.inspect_auto_battle_status(recheck_img)
+                if st_after_click == 'ACTIVE':
+                    self._auto_try_fails = 0
+                    self._auto_was_active = True
+                    logger.info("【战斗托管】成功激活原生【自动战斗】！由游戏原生托管出牌，脚本处于观战状态...")
                     time.sleep(1.5)
                     return True
-                elif new_status == 'LOCKED':
+                if st_after_click == 'LOCKED':
                     auto_status = 'LOCKED'
+
+            # 2. 若点击未生效，尝试 R 快捷键
+            if auto_status != 'LOCKED':
+                self.ctx.input.tap_action("auto_battle", delay_after=0.6, label="【战斗】激活AUTO(R键)")
+                recheck_img = self.ctx.capture.capture()
+                if recheck_img is not None:
+                    new_status = self.inspect_auto_battle_status(recheck_img)
+                    if new_status == 'ACTIVE':
+                        self._auto_try_fails = 0
+                        self._auto_was_active = True
+                        logger.info("【战斗托管】成功激活原生【自动战斗】(R键)！由游戏原生托管出牌，脚本处于观战状态...")
+                        time.sleep(1.5)
+                        return True
+                    elif new_status == 'LOCKED':
+                        auto_status = 'LOCKED'
+                    else:
+                        self._auto_try_fails += 1
+                        if self._auto_try_fails >= 2:
+                            logger.warning("【自动战斗】连续两次无法开启原生AUTO，判定为禁止自动战斗场景，转入智能手动出牌")
+                            auto_status = 'LOCKED'
+
+        if auto_status == 'LOCKED':
+            self._auto_try_fails = 0
+            self._auto_was_active = False
 
         # 普通战斗绝不手动出牌！只有被锁（LOCKED）才允许进入智能出牌
         if auto_status != 'LOCKED':
@@ -564,6 +828,10 @@ class BattleManager:
             m = re.search(r'(\d{1,2})\s*/\s*(\d{1,2})', t.text or "")
             if m:
                 first, second = int(m.group(1)), int(m.group(2))
+                if first == 0 and 1 <= second <= 12:
+                    logger.info("【智能出牌】当前手牌 00/10（开场动画/发牌中或敌方回合），等待手牌就绪...")
+                    time.sleep(0.8)
+                    return True
                 if 1 <= first <= 10 and second <= 12:
                     hand_count = first
                     break
@@ -598,13 +866,13 @@ class BattleManager:
             # ⚠️ 卡牌费用数字是装饰字体，OCR（含放大后单独 OCR）实测**读不出来**，
             #    所以这里只有"**0 费**"能可靠识别 —— 见 detect_zero_cost_cards()（模板匹配）。
             #    其余费用按默认 1 点估算，靠 EP 预算兜住"买不起就别按"。
-            if any(k in text for k in ['攻擊', '攻击', '子彈', '子弹', '破碎', '閃光', '闪光']):
+            if any(k in text for k in ['攻擊', '攻击', '攻擎', '攻整', '子彈', '子弹', '破碎', '閃光', '闪光']):
                 closest['type'] = 'ATTACK'
                 closest['priority'] = 100
                 closest['title'] = text
             elif any(k in text for k in ['强化', '強化', '回聲', '回声', '成對', '成对']):
-                closest['type'] = 'ENHANCE'          # 按主人规则：强化牌不参与出牌
-                closest['priority'] = 10
+                closest['type'] = 'ENHANCE'          # 默认不参与出牌；allow_enhance=True 时按优先级 40 打出
+                closest['priority'] = 40 if allow_enhance else 10
                 closest['title'] = text
             elif any(k in text for k in ['技能', '命運', '命运', '鬥志', '斗志', '永凍', '永冻', '凝聚']):
                 closest['type'] = 'SKILL'
@@ -625,12 +893,13 @@ class BattleManager:
         for c in sorted_cards:
             # 主人 2026/10/6 的出牌规则：
             #   ① **0 费牌优先**（最重要）② 然后 1 费攻击/技能 ③ 没有 1 费再找 2 费
-            #   ④ **不打强化牌**（"为了简单我们不打强化牌"）
-            if c['type'] == 'ENHANCE':
+            #   ④ 默认不打强化牌；若 allow_enhance=True（如体验/活动特殊机制），允许打出强化牌
+            if c['type'] == 'ENHANCE' and not allow_enhance:
                 logger.info(f"【自动出牌】#{c['index']} 是强化牌 -> 按规则**跳过**（不打强化）")
                 continue
-            # 类型优先级：攻击 > 技能（0 费的在前面已经给了最高优先级）
-            if c['type'] not in ('ATTACK', 'SKILL'):
+            # 类型优先级：攻击 > 技能 (> 强化 when allow_enhance)
+            allowed_types = ('ATTACK', 'SKILL', 'ENHANCE') if allow_enhance else ('ATTACK', 'SKILL')
+            if c['type'] not in allowed_types:
                 continue
             # 行动值预算：读不到（装饰字体 OCR 认不出）时按 99 放行，靠下面的"试探 + ESC 收手"兜住
             need = c['cost'] if isinstance(c.get('cost'), int) else 1

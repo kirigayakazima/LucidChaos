@@ -27,9 +27,10 @@ class SceneResult:
     details: Dict[str, Any] = field(default_factory=dict)
 
 class ScenePoolClassifier:
-    def __init__(self, min_threshold: float = 50.0, min_margin: float = 15.0):
+    def __init__(self, min_threshold: float = 50.0, min_margin: float = 15.0, max_jitter: int = 2):
         self.min_threshold = min_threshold
         self.min_margin = min_margin
+        self.max_jitter = max(0, int(max_jitter))
         self._last_stable_scene = SceneType.UNKNOWN
         self._last_stable_time = 0.0
         self._jitter_count = 0
@@ -45,9 +46,10 @@ class ScenePoolClassifier:
         self._jitter_count = 0
         self._last_stable_time = 0.0
 
-    def classify(self, img_bgr: np.ndarray, text_corpus: str, ocr_targets: list) -> SceneResult:
+    def classify(self, img_bgr: np.ndarray, text_corpus: str, ocr_targets: list,
+                 exclude_scenes: Optional[set] = None) -> SceneResult:
         """
-        Run all 9 multi-modal scene evaluators across the pool and return the winner.
+        Run registered multi-modal scene evaluators across the pool and return the winner.
         """
         if img_bgr is None or img_bgr.size == 0:
             return SceneResult(scene=SceneType.UNKNOWN, confidence=0.0)
@@ -76,6 +78,8 @@ class ScenePoolClassifier:
         scores_map: Dict[str, float] = {}
 
         for scene_type, eval_fn in candidates:
+            if exclude_scenes and scene_type in exclude_scenes:
+                continue
             score, det = eval_fn(img_bgr, text_corpus, ocr_targets)
             scored.append((scene_type, score, det))
             scores_map[scene_type.value] = round(score, 1)
@@ -131,7 +135,7 @@ class ScenePoolClassifier:
         # 那轮日志：屏幕上已经是角色对白（剧情对白演出 75 分），只因第二候选 65 分、分差 10 < 15，
         # 防抖就把上一帧的 [外层选关] 强行保留了 2 帧 → 脚本去"拖动地图" → 20 秒后看门狗 ESC。
         # 分差小只说明"有两个都不错的候选"，此时跟随最强候选，比抱住过期场景正确得多。
-        if best_score < self.min_threshold and self._last_stable_scene != SceneType.UNKNOWN and self._jitter_count < 2:
+        if best_score < self.min_threshold and self._last_stable_scene != SceneType.UNKNOWN and self._jitter_count < self.max_jitter:
             self._jitter_count += 1
             logger.info(f"【打分防抖】首位分数不足 ({best_score:.1f} < {self.min_threshold})，"
                         f"维持上一帧稳定场景: [{self._last_stable_scene.value}] (第 {self._jitter_count} 帧缓冲)")

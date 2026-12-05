@@ -27,6 +27,7 @@ hiddenimports = [
     'lucid_chaos.logic.battle_manager',
     'lucid_chaos.logic.path_planner',
     'lucid_chaos.logic.story_pusher',
+    'lucid_chaos.logic.daily_runner',
     'lucid_chaos.router',
     'lucid_chaos.router.router',
     'lucid_chaos.router.scene_types',

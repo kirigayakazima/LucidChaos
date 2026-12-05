@@ -1,5 +1,5 @@
 {
-  "mode": "system_zero",
+  "mode": "galaxy_disaster",
   "overlay": {
     "enabled": true
   },
@@ -12,6 +12,42 @@
     "event_only": true,
     "_note": "target_codex: 1=01号法典, 2=02号法典, 3=03号法典"
   },
+  "daily": {
+    "do_coffee": true,
+    "do_policy": true,
+    "do_outing": true,
+    "do_stamina": true,
+    "do_claim_rewards": true,
+    "sim_category": "memory",
+    "sim_stage": "光輝與雪花",
+    "auto_refill_stamina": false,
+    "allow_crystal_refill": false,
+    "allowed_refill_slots": [
+      1,
+      2,
+      3
+    ],
+    "_note": "默认不补充体力（仅消耗当前体力）；严禁使用第4格水晶补体，如开启补体仅允许前3格道具"
+  },
+  "virtual_tactical": {
+    "auto_claim_rewards": true,
+    "allow_enhance": true,
+    "max_slots": 4
+  },
+  "hyperspace_basin": {
+    "team1_effect": 3,
+    "team2_effect": 2,
+    "stop_on_fail": true,
+    "max_retries": 2
+  },
+  "material_farm": {
+    "sim_category": "potential",
+    "sim_stage": "正義",
+    "max_runs": 0,
+    "auto_refill_stamina": true,
+    "refill_slots": [1, 2, 3],
+    "allow_crystal_refill": false
+  },
   "main_story": {
     "auto_skip_dialog": true,
     "boss_action": "auto",
@@ -21,16 +57,97 @@
   "reroll": {
     "enable_reroll": false,
     "target_cards": [
-      "连结结晶",
-      "软软★技能"
+      "明滅劍",
+      "劍之共鳴",
+      "光之劍路",
+      "循環之刃",
+      "成長促進",
+      "神聖香爐"
     ],
     "target_equipments": [
-      "贪食燕尾服"
+      "章魚",
+      "最終指令聲",
+      "妖精王",
+      "RFS-17",
+      "迷霧水晶球",
+      "翠綠之夜",
+      "翠綠的枷鎖",
+      "懷抱野火",
+      "貪食燕尾服"
     ],
     "max_retries": 50
   },
+  "build_preferences": {
+    "enabled": true,
+    "preset": "rossweisse_flash",
+    "team": ["羅斯薇瑟", "米卡", "奧爾萊亞"],
+    "epiphany_keywords": {
+      "閃擊": 40,
+      "閃撃": 40,
+      "闪击": 40,
+      "劍穗": 35,
+      "剑穗": 35,
+      "獲得1AP": 40,
+      "獲得 1 AP": 40,
+      "行動點數": 35,
+      "行动点数": 35,
+      "費用減少": 35,
+      "费用减少": 35,
+      "費用減": 30,
+      "0費": 30,
+      "0费": 30,
+      "保留": 30,
+      "明滅劍": 25,
+      "明灭剑": 25,
+      "劍之共鳴": 25,
+      "剑之共鸣": 25,
+      "光之劍路": 20,
+      "循環之刃": 20,
+      "成長促進": 25,
+      "創造物": 25,
+      "神聖香爐": 20,
+      "脆弱": 20,
+      "士氣": 20,
+      "暴擊": 20,
+      "爆擊": 20,
+      "抽取": 18,
+      "抽牌": 18,
+      "治癒": 12,
+      "護盾": 12,
+      "光輝殘片": -20
+    },
+    "equipment_keywords": {
+      "章魚": 65,
+      "章鱼": 65,
+      "最終指令聲": 65,
+      "最终指令声": 65,
+      "妖精王": 60,
+      "RFS-17": 55,
+      "迷霧水晶球": 55,
+      "翠綠之夜": 55,
+      "翠綠的枷鎖": 55,
+      "懷抱野火": 55,
+      "極光劍": 40,
+      "非典型方塊": 40,
+      "量子收集器": 40,
+      "貪食燕尾服": 40,
+      "行動點數": 35,
+      "AP": 30,
+      "暴擊率": 35,
+      "暴擊傷害": 35,
+      "0費": 30,
+      "攻擊力": 20,
+      "傷害量": 20,
+      "抽取": 20,
+      "抽牌": 20,
+      "士氣": 20,
+      "護盾": 15,
+      "治癒": 15,
+      "光輝殘片": -25
+    }
+  },
   "path_planning": {
-    "preference": "non_battle",
+    "preference": "adaptive",
     "shop_auto_buy": true,
     "shop_auto_delete_card": true
   },
@@ -50,7 +167,9 @@
   "archive": {
     "keep_main_clean_save": true,
     "delete_support_clean_save": true,
-    "use_travel_ticket": true
+    "use_travel_ticket": false,
+    "allow_stamina_for_voucher": false,
+    "claim_weekly_boss_loot": true
   },
   "system": {
     "background_mode": true,
@@ -60,10 +179,13 @@
   },
   "logging": {
     "max_runs": 3,
-    "max_lines_per_run": 200
+    "max_lines_per_run": 600
+  },
+  "router": {
+    "max_jitter": 0
   },
   "classification": {
-    "authority": "observer"
+    "authority": "router"
   },
   "input": {
     "digit_press_times": 2,

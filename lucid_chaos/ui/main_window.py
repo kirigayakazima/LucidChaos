@@ -27,7 +27,7 @@ class MainWindow(FluentWindow):
     def __init__(self):
         super().__init__()
         self.setWindowTitle("LucidChaos 控制台 · 卡厄思自动化助手")
-        self.resize(1000, 680)
+        self.resize(1060, 720)
 
         # Config path
         self.config_path = str(Path(__file__).resolve().parent.parent / "config.json")
@@ -38,6 +38,7 @@ class MainWindow(FluentWindow):
 
         # Init Sub-Interfaces
         self.home_interface = HomeInterface(self)
+        self.home_interface.set_mode_value(self.config_data.get("mode", "galaxy_disaster"))
         self.settings_interface = SettingsInterface(self.config_path, self)
         self.toolbox_interface = ToolboxInterface(self)
 
@@ -84,9 +85,10 @@ class MainWindow(FluentWindow):
         )
 
     def _wire_signals(self):
-        # Home interface buttons
+        # Home interface buttons & quick mode sync
         self.home_interface.start_requested.connect(self.start_bot)
         self.home_interface.stop_requested.connect(self.stop_bot)
+        self.home_interface.mode_changed.connect(self.settings_interface.set_mode_value)
 
         # Settings save
         self.settings_interface.config_saved.connect(self._on_config_updated)
@@ -108,6 +110,7 @@ class MainWindow(FluentWindow):
 
     def _on_config_updated(self, new_cfg: dict):
         self.config_data = new_cfg
+        self.home_interface.set_mode_value(new_cfg.get("mode", "galaxy_disaster"))
         InfoBar.info("配置同步", "策略已实时同步至内存中！", parent=self, duration=2000)
 
     def start_bot(self):

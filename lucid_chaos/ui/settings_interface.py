@@ -15,6 +15,20 @@ from qfluentwidgets import (
     InfoBarPosition, FluentIcon as FIF, TitleLabel, CaptionLabel
 )
 
+from ..logic.daily_runner import SIM_CATEGORIES
+from ..logic.target_manager import BUILD_PRESETS
+
+MODE_OPTIONS = [
+    ("daily", "一键清日常 (方舟都市 + 模擬清体力 + 领奖)"),
+    ("material_farm", "刷材料 · 模擬戰鬥訓練 (潛力正義/升階/記憶碎片)"),
+    ("virtual_tactical", "活动 · 虚拟战术模拟 (全角色体验 + 自动领奖)"),
+    ("hyperspace_basin", "月活动 · 超空间流域 (次元黄昏全自动)"),
+    ("galaxy_disaster", "银河系灾害 (雪上凝结 + 活动卡厄思)"),
+    ("system_zero", "零号系统 (法典自选 + 纯事件刷取)"),
+    ("main_story", "主线推进 (剧情+关卡+全自动探索)"),
+    ("labyrinth", "纯迷宫肉鸽爬塔 (无限循环选路)"),
+]
+
 class SettingsInterface(ScrollArea):
     """Configuration Page with QFluentWidgets SettingCards."""
     config_saved = Signal(dict)
@@ -87,20 +101,12 @@ class SettingsInterface(ScrollArea):
         group_mode = SettingCardGroup("基础与运行模式", self.scroll_widget)
 
         # 模式切换
-        card_mode = SettingCard(FIF.APPLICATION, "运行模式", "选择主线推进、纯肉鸽爬塔迷宫或零号系统法典刷取", group_mode)
+        card_mode = SettingCard(FIF.APPLICATION, "运行模式", "选择一键清日常、银河系灾害、零号系统、主线推进或纯迷宫爬塔", group_mode)
         self.combo_mode = ComboBox(card_mode)
-        self.combo_mode.addItems([
-            "零号系统 (法典自选 + 纯事件刷取)",
-            "主线推进 (剧情+关卡+全自动探索)",
-            "纯迷宫肉鸽爬塔 (无限循环选路)"
-        ])
-        curr_mode = self.config_data.get("mode", "system_zero")
-        if curr_mode == "system_zero":
-            mode_idx = 0
-        elif curr_mode == "main_story":
-            mode_idx = 1
-        else:
-            mode_idx = 2
+        self.combo_mode.addItems([label for _, label in MODE_OPTIONS])
+        curr_mode = self.config_data.get("mode", "galaxy_disaster")
+        mode_keys = [k for k, _ in MODE_OPTIONS]
+        mode_idx = mode_keys.index(curr_mode) if curr_mode in mode_keys else 0
         self.combo_mode.setCurrentIndex(mode_idx)
         self.combo_mode.currentIndexChanged.connect(self._on_mode_changed)
         card_mode.hBoxLayout.addWidget(self.combo_mode, 0)
@@ -118,6 +124,188 @@ class SettingsInterface(ScrollArea):
         group_mode.addSettingCard(card_overlay)
 
         self.expand_layout.addWidget(group_mode)
+
+        # 1b. 日常任务与清体力配置
+        group_daily = SettingCardGroup("日常任务与清体力配置", self.scroll_widget)
+        daily_cfg = self.config_data.get("daily", {})
+
+        def _add_daily_switch(icon, title: str, desc: str, key: str, default: bool = True):
+            card = SettingCard(icon, title, desc, group_daily)
+            sw = SwitchButton(card)
+            sw.setChecked(bool(daily_cfg.get(key, default)))
+            sw.checkedChanged.connect(lambda v, k=key: self._set_cfg(["daily", k], v))
+            card.hBoxLayout.addWidget(sw, 0)
+            card.hBoxLayout.addSpacing(16)
+            group_daily.addSettingCard(card)
+            return sw
+
+        self.switch_daily_coffee = _add_daily_switch(
+            FIF.CAFE, "每日咖啡 (庭院咖啡廳)", "体力充裕自动外帶防溢出，体力不足自动內用 (+80)", "do_coffee", True
+        )
+        self.switch_daily_policy = _add_daily_switch(
+            FIF.DOCUMENT, "政策审批 (政策室)", "自动审批全部待批政策并拖拽印章，优先无负面减属性方案", "do_policy", True
+        )
+        self.switch_daily_outing = _add_daily_switch(
+            FIF.HEART, "角色外出 (行政區域 3/3)", "自动识别粉色心形角色气泡，耗尽每日 3/3 次外出邀约", "do_outing", True
+        )
+        self.switch_daily_stamina = _add_daily_switch(
+            FIF.SPEED_HIGH, "启用模擬清体力", "进入模擬 -> 戰鬥訓練，按下方选择类别消耗自然体力", "do_stamina", True
+        )
+
+        # 模擬清体力分类
+        self._sim_cat_keys = list(SIM_CATEGORIES.keys())
+        card_sim_cat = SettingCard(FIF.TILES, "模擬清体力分类", "选择在「戰鬥訓練」中刷取的材料/碎片分类", group_daily)
+        self.combo_sim_cat = ComboBox(card_sim_cat)
+        self.combo_sim_cat.addItems([SIM_CATEGORIES[k]["label"] for k in self._sim_cat_keys])
+        curr_cat = daily_cfg.get("sim_category", "memory")
+        if curr_cat not in self._sim_cat_keys:
+            curr_cat = "memory"
+        self.combo_sim_cat.setCurrentIndex(self._sim_cat_keys.index(curr_cat))
+        self.combo_sim_cat.currentIndexChanged.connect(self._on_sim_category_changed)
+        card_sim_cat.hBoxLayout.addWidget(self.combo_sim_cat, 0)
+        card_sim_cat.hBoxLayout.addSpacing(16)
+        group_daily.addSettingCard(card_sim_cat)
+
+        # 目标子副本（与分类联动）
+        card_sim_stage = SettingCard(FIF.TAG, "目标子副本", "选择当前分类下要反复自动刷取的具体副本", group_daily)
+        self.combo_sim_stage = ComboBox(card_sim_stage)
+        self._refresh_sim_stages(curr_cat, daily_cfg.get("sim_stage", ""))
+        self.combo_sim_stage.currentIndexChanged.connect(self._on_sim_stage_changed)
+        card_sim_stage.hBoxLayout.addWidget(self.combo_sim_stage, 0)
+        card_sim_stage.hBoxLayout.addSpacing(16)
+        group_daily.addSettingCard(card_sim_stage)
+
+        self.switch_daily_refill = _add_daily_switch(
+            FIF.INFO, "体力耗尽自动补体", "默认关闭（仅消耗自然体力）；永久禁止使用第4格水晶，仅限前3格道具", "auto_refill_stamina", False
+        )
+        self.switch_daily_claim = _add_daily_switch(
+            FIF.ACCEPT, "自动领取日常与通行证奖励 (F3 + F2)", "收尾阶段依次打开 F3 當日行程与 F2 通行證并全部領取", "do_claim_rewards", True
+        )
+
+        self.expand_layout.addWidget(group_daily)
+
+        # 1b. 活动 · 虚拟战术模拟配置
+        group_vt = SettingCardGroup("活动 · 虚拟战术模拟配置", self.scroll_widget)
+        vt_cfg = self.config_data.get("virtual_tactical", {}) or {}
+
+        def _add_vt_switch(icon, title: str, desc: str, key: str, default: bool) -> SwitchButton:
+            card = SettingCard(icon, title, desc, group_vt)
+            sw = SwitchButton(card)
+            sw.setChecked(bool(vt_cfg.get(key, default)))
+            sw.checkedChanged.connect(lambda v, k=key: self._set_cfg(["virtual_tactical", k], v))
+            card.hBoxLayout.addWidget(sw, 0)
+            card.hBoxLayout.addSpacing(16)
+            group_vt.addSettingCard(card)
+            return sw
+
+        self.switch_vt_claim = _add_vt_switch(
+            FIF.ACCEPT, "通关后自动领取预览奖励", "每个体验角色胜利返回活动页后自动点击奖励栏并确认领奖", "auto_claim_rewards", True
+        )
+        self.switch_vt_enhance = _add_vt_switch(
+            FIF.FLAG, "体验关卡允许打出强化牌", "开启以兼容角色专属机制（如凝聚/超越时间等强化卡）", "allow_enhance", True
+        )
+
+        self.expand_layout.addWidget(group_vt)
+
+        # 1c. 月活动 · 超空间流域配置 (次元黄昏)
+        group_hs = SettingCardGroup("月活动 · 超空间流域配置 (次元黄昏)", self.scroll_widget)
+        hs_cfg = self.config_data.get("hyperspace_basin", {}) or {}
+        effect_items = ["1号效果 (凝聚)", "2号效果 (减益效果)", "3号效果 (生成卡牌)"]
+
+        card_hs_t1 = SettingCard(FIF.TAG, "第1队饰品支援效果", "进入次元黄昏关卡后为第1队自动配置的支援效果 (默认3号)", group_hs)
+        self.combo_hs_t1 = ComboBox(card_hs_t1)
+        self.combo_hs_t1.addItems(effect_items)
+        t1_eff = max(1, min(3, int(hs_cfg.get("team1_effect", 3))))
+        self.combo_hs_t1.setCurrentIndex(t1_eff - 1)
+        self.combo_hs_t1.currentIndexChanged.connect(lambda idx: self._set_cfg(["hyperspace_basin", "team1_effect"], idx + 1))
+        card_hs_t1.hBoxLayout.addWidget(self.combo_hs_t1, 0)
+        card_hs_t1.hBoxLayout.addSpacing(16)
+        group_hs.addSettingCard(card_hs_t1)
+
+        card_hs_t2 = SettingCard(FIF.TAG, "第2队饰品支援效果", "进入次元黄昏关卡后为第2队自动配置的支援效果 (默认2号)", group_hs)
+        self.combo_hs_t2 = ComboBox(card_hs_t2)
+        self.combo_hs_t2.addItems(effect_items)
+        t2_eff = max(1, min(3, int(hs_cfg.get("team2_effect", 2))))
+        self.combo_hs_t2.setCurrentIndex(t2_eff - 1)
+        self.combo_hs_t2.currentIndexChanged.connect(lambda idx: self._set_cfg(["hyperspace_basin", "team2_effect"], idx + 1))
+        card_hs_t2.hBoxLayout.addWidget(self.combo_hs_t2, 0)
+        card_hs_t2.hBoxLayout.addSpacing(16)
+        group_hs.addSettingCard(card_hs_t2)
+
+        card_hs_stop = SettingCard(FIF.INFO, "挑战失败自动停止", "若练度不足出现挑戰失敗，确认结算后自动安全停止脚本", group_hs)
+        self.switch_hs_stop = SwitchButton(card_hs_stop)
+        self.switch_hs_stop.setChecked(bool(hs_cfg.get("stop_on_fail", True)))
+        self.switch_hs_stop.checkedChanged.connect(lambda v: self._set_cfg(["hyperspace_basin", "stop_on_fail"], v))
+        card_hs_stop.hBoxLayout.addWidget(self.switch_hs_stop, 0)
+        card_hs_stop.hBoxLayout.addSpacing(16)
+        group_hs.addSettingCard(card_hs_stop)
+
+        self.expand_layout.addWidget(group_hs)
+
+        # 1d. 刷材料 · 模擬戰鬥訓練配置
+        group_mat = SettingCardGroup("刷材料 · 模擬戰鬥訓練配置 (支持前3格非水晶补体)", self.scroll_widget)
+        mat_cfg = self.config_data.get("material_farm", {}) or {}
+        mat_cat_key = str(mat_cfg.get("sim_category", "potential"))
+        if mat_cat_key not in self._sim_cat_keys:
+            mat_cat_key = "potential"
+
+        card_mat_cat = SettingCard(FIF.TAG, "材料副本大类", "选择【模擬 -> 戰鬥訓練】要刷取的材料分类 (默认潛力材料)", group_mat)
+        self.combo_mat_cat = ComboBox(card_mat_cat)
+        self.combo_mat_cat.addItems([SIM_CATEGORIES[k]["label"] for k in self._sim_cat_keys])
+        self.combo_mat_cat.setCurrentIndex(self._sim_cat_keys.index(mat_cat_key))
+        card_mat_cat.hBoxLayout.addWidget(self.combo_mat_cat, 0)
+        card_mat_cat.hBoxLayout.addSpacing(16)
+        group_mat.addSettingCard(card_mat_cat)
+
+        card_mat_stage = SettingCard(FIF.GAME, "具体材料子关卡", "选择要刷取的目标副本（支援自动下滑选择如潛力材料—正義）", group_mat)
+        self.combo_mat_stage = ComboBox(card_mat_stage)
+        card_mat_stage.hBoxLayout.addWidget(self.combo_mat_stage, 0)
+        card_mat_stage.hBoxLayout.addSpacing(16)
+        group_mat.addSettingCard(card_mat_stage)
+        self._populate_stage_combo(self.combo_mat_stage, mat_cat_key, str(mat_cfg.get("sim_stage", "正義")))
+
+        card_mat_runs = SettingCard(FIF.SYNC, "最大刷取次数", "0=耗尽当前自然体力后自动停止（严格禁止水晶补体）", group_mat)
+        self.combo_mat_runs = ComboBox(card_mat_runs)
+        self._mat_run_options = [
+            (0, "耗尽自然体力 (默认)"),
+            (1, "刷 1 次"),
+            (2, "刷 2 次"),
+            (3, "刷 3 次"),
+            (5, "刷 5 次"),
+            (10, "刷 10 次"),
+            (20, "刷 20 次"),
+            (30, "刷 30 次"),
+        ]
+        self.combo_mat_runs.addItems([label for _, label in self._mat_run_options])
+        cur_max_runs = int(mat_cfg.get("max_runs", 0) or 0)
+        run_vals = [v for v, _ in self._mat_run_options]
+        self.combo_mat_runs.setCurrentIndex(run_vals.index(cur_max_runs) if cur_max_runs in run_vals else 0)
+        self.combo_mat_runs.currentIndexChanged.connect(
+            lambda idx: self._set_cfg(["material_farm", "max_runs"], self._mat_run_options[idx][0])
+        )
+        card_mat_runs.hBoxLayout.addWidget(self.combo_mat_runs, 0)
+        card_mat_runs.hBoxLayout.addSpacing(16)
+        group_mat.addSettingCard(card_mat_runs)
+
+        card_mat_refill = SettingCard(
+            FIF.INFO,
+            "体力不足自动补体 (前3格道具)",
+            "使用前3格非水晶道具自动补体，永久严禁消耗第4格水晶",
+            group_mat,
+        )
+        self.switch_mat_refill = SwitchButton(card_mat_refill)
+        self.switch_mat_refill.setChecked(bool(mat_cfg.get("auto_refill_stamina", True)))
+        self.switch_mat_refill.checkedChanged.connect(
+            lambda v: self._set_cfg(["material_farm", "auto_refill_stamina"], v)
+        )
+        card_mat_refill.hBoxLayout.addWidget(self.switch_mat_refill, 0)
+        card_mat_refill.hBoxLayout.addSpacing(16)
+        group_mat.addSettingCard(card_mat_refill)
+
+        self.combo_mat_cat.currentIndexChanged.connect(self._on_mat_category_changed)
+        self.combo_mat_stage.currentIndexChanged.connect(self._on_mat_stage_changed)
+
+        self.expand_layout.addWidget(group_mat)
 
         # 2. 零号系统专属配置
         group_zero = SettingCardGroup("零号系统策略配置", self.scroll_widget)
@@ -170,18 +358,51 @@ class SettingsInterface(ScrollArea):
 
         self.expand_layout.addWidget(group_battle)
 
-        # 4. 肉鸽路线偏好
-        group_rogue = SettingCardGroup("肉鸽地图寻路偏好", self.scroll_widget)
+        # 4. 卡厄思肉鸽策略配置（选路偏好 + 构筑预设）
+        group_rogue = SettingCardGroup("卡厄思肉鸽策略配置", self.scroll_widget)
 
-        card_rogue = SettingCard(FIF.FOLDER, "寻路优先偏好", "设定多步骤前瞻评估路线权重 (问号/营地 > 普通怪 > 其余不走)", group_rogue)
+        card_rogue = SettingCard(
+            FIF.FOLDER,
+            "卡厄思选路策略",
+            "智能自适应：血量健康刷商店/事件/战斗，血线<50%自动转向营地休整避险",
+            group_rogue,
+        )
         self.combo_rogue = ComboBox(card_rogue)
-        self.combo_rogue.addItems(["非战斗优先 (问号 & 篝火优先，跳过精英怪)", "全收益兼顾"])
-        pref = self.config_data.get("path_planning", {}).get("preference", "non_battle")
-        self.combo_rogue.setCurrentIndex(0 if pref == "non_battle" else 1)
-        self.combo_rogue.currentIndexChanged.connect(lambda idx: self._set_cfg(["path_planning", "preference"], "non_battle" if idx == 0 else "balanced"))
+        self._rogue_pref_options = [
+            ("adaptive", "智能自适应 (血量健康刷装 / 残血优先营地，推荐)"),
+            ("non_battle", "纯事件成型 (问号 & 商店优先，避开精英怪)"),
+            ("elite_farm", "精英刷装优先 (商店 & 战斗/精英优先找章鱼装)"),
+        ]
+        self.combo_rogue.addItems([label for _, label in self._rogue_pref_options])
+        pref = self.config_data.get("path_planning", {}).get("preference", "adaptive")
+        pref_keys = [k for k, _ in self._rogue_pref_options]
+        self.combo_rogue.setCurrentIndex(pref_keys.index(pref) if pref in pref_keys else 0)
+        self.combo_rogue.currentIndexChanged.connect(
+            lambda idx: self._set_cfg(["path_planning", "preference"], self._rogue_pref_options[idx][0])
+        )
         card_rogue.hBoxLayout.addWidget(self.combo_rogue, 0)
         card_rogue.hBoxLayout.addSpacing(16)
         group_rogue.addSettingCard(card_rogue)
+
+        card_preset = SettingCard(
+            FIF.TAG,
+            "阵容构筑预设 (灵光一闪 / 装备分配)",
+            "自动按阵容词条优选灵光一闪与装备，并按主C(1号位)/辅助(2-3号位)智能分装",
+            group_rogue,
+        )
+        self.combo_build_preset = ComboBox(card_preset)
+        self._build_preset_keys = list(BUILD_PRESETS.keys())
+        self.combo_build_preset.addItems([BUILD_PRESETS[k]["label"] for k in self._build_preset_keys])
+        cur_preset = str(self.config_data.get("build_preferences", {}).get("preset", "rossweisse_flash"))
+        self.combo_build_preset.setCurrentIndex(
+            self._build_preset_keys.index(cur_preset) if cur_preset in self._build_preset_keys else 0
+        )
+        self.combo_build_preset.currentIndexChanged.connect(
+            lambda idx: self._set_cfg(["build_preferences", "preset"], self._build_preset_keys[idx])
+        )
+        card_preset.hBoxLayout.addWidget(self.combo_build_preset, 0)
+        card_preset.hBoxLayout.addSpacing(16)
+        group_rogue.addSettingCard(card_preset)
 
         self.expand_layout.addWidget(group_rogue)
 
@@ -192,13 +413,73 @@ class SettingsInterface(ScrollArea):
         self.expand_layout.addWidget(self.btn_save)
 
     def _on_mode_changed(self, idx: int):
-        if idx == 0:
-            val = "system_zero"
-        elif idx == 1:
-            val = "main_story"
-        else:
-            val = "labyrinth"
-        self._set_cfg(["mode"], val)
+        if 0 <= idx < len(MODE_OPTIONS):
+            val = MODE_OPTIONS[idx][0]
+            self._set_cfg(["mode"], val)
+
+    def set_mode_value(self, mode_key: str):
+        """Sync mode dropdown from external page without duplicate loop."""
+        mode_keys = [k for k, _ in MODE_OPTIONS]
+        if mode_key not in mode_keys:
+            return
+        idx = mode_keys.index(mode_key)
+        self.combo_mode.blockSignals(True)
+        self.combo_mode.setCurrentIndex(idx)
+        self.combo_mode.blockSignals(False)
+        self._set_cfg(["mode"], mode_key)
+
+    @staticmethod
+    def _populate_stage_combo(combo: ComboBox, cat_key: str, selected_stage: str = ""):
+        stages = [s["name"] for s in SIM_CATEGORIES.get(cat_key, {}).get("stages", [])]
+        combo.blockSignals(True)
+        combo.clear()
+        combo.addItems(stages)
+        if selected_stage in stages:
+            combo.setCurrentIndex(stages.index(selected_stage))
+        elif stages:
+            combo.setCurrentIndex(0)
+        combo.blockSignals(False)
+
+    def _refresh_sim_stages(self, cat_key: str, selected_stage: str = ""):
+        self._populate_stage_combo(self.combo_sim_stage, cat_key, selected_stage)
+
+    def _on_sim_category_changed(self, idx: int):
+        if not (0 <= idx < len(self._sim_cat_keys)):
+            return
+        cat_key = self._sim_cat_keys[idx]
+        stages = [s["name"] for s in SIM_CATEGORIES[cat_key]["stages"]]
+        first_stage = stages[0] if stages else ""
+        self._refresh_sim_stages(cat_key, first_stage)
+        self._set_cfg(["daily", "sim_category"], cat_key)
+        self._set_cfg(["daily", "sim_stage"], first_stage)
+
+    def _on_sim_stage_changed(self, idx: int):
+        cat_idx = self.combo_sim_cat.currentIndex()
+        if not (0 <= cat_idx < len(self._sim_cat_keys)):
+            return
+        cat_key = self._sim_cat_keys[cat_idx]
+        stages = [s["name"] for s in SIM_CATEGORIES[cat_key]["stages"]]
+        if 0 <= idx < len(stages):
+            self._set_cfg(["daily", "sim_stage"], stages[idx])
+
+    def _on_mat_category_changed(self, idx: int):
+        if not (0 <= idx < len(self._sim_cat_keys)):
+            return
+        cat_key = self._sim_cat_keys[idx]
+        stages = [s["name"] for s in SIM_CATEGORIES[cat_key]["stages"]]
+        first_stage = stages[0] if stages else ""
+        self._populate_stage_combo(self.combo_mat_stage, cat_key, first_stage)
+        self._set_cfg(["material_farm", "sim_category"], cat_key)
+        self._set_cfg(["material_farm", "sim_stage"], first_stage)
+
+    def _on_mat_stage_changed(self, idx: int):
+        cat_idx = self.combo_mat_cat.currentIndex()
+        if not (0 <= cat_idx < len(self._sim_cat_keys)):
+            return
+        cat_key = self._sim_cat_keys[cat_idx]
+        stages = [s["name"] for s in SIM_CATEGORIES[cat_key]["stages"]]
+        if 0 <= idx < len(stages):
+            self._set_cfg(["material_farm", "sim_stage"], stages[idx])
 
     def _set_cfg(self, keys: list, val: Any):
         cur = self.config_data

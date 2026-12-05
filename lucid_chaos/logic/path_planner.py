@@ -41,6 +41,10 @@ class PathPlanner:
     def __init__(self, preference: str = "non_battle", event_only: bool = False):
         self.preference = preference
         self.event_only = event_only
+        self._last_branch_key: Optional[int] = None
+        self._last_branch_time: float = 0.0
+        self._last_branch_sig: Optional[np.ndarray] = None
+        self._branch_retry_idx: int = 0
         self._ensure_templates()
 
         if self.event_only or self.preference == "event_only":
@@ -53,8 +57,18 @@ class PathPlanner:
                 'EMPTY': -100.0,             # 无连线/空位
                 'FORBIDDEN_UNKNOWN': -1000.0 # 精英怪/其他未允许节点
             }
+        elif self.preference == "elite_farm":
+            # 精英/战斗刷装模式：优先商店与战斗/精英，冲章鱼哥与局内毕业装备
+            self.node_scores = {
+                'FIRE_SHOP': 125.0,
+                'SWORD': 110.0,
+                'FORBIDDEN_UNKNOWN': 90.0,
+                'QUESTION': 80.0,
+                'FIRE': 60.0,
+                'EMPTY': -100.0,
+            }
         else:
-            # Rule scores:
+            # Rule scores (non_battle / balanced / adaptive default):
             # 优先走问号和篝火，普通怪可走，其余不走(强惩罚)
             self.node_scores = {
                 'FIRE_SHOP': 100.0,           # 篝火（带商店）
@@ -64,6 +78,60 @@ class PathPlanner:
                 'EMPTY': -100.0,             # 无连线/空位
                 'FORBIDDEN_UNKNOWN': -1000.0 # 精英怪/其他未允许节点 (其余不走)
             }
+
+    @staticmethod
+    def _estimate_hp_ratio(img_bgr: Optional[np.ndarray]) -> Optional[float]:
+        """Estimate squad green HP bar fill ratio from top-left HUD bar."""
+        if img_bgr is None or img_bgr.size == 0:
+            return None
+        h, w = img_bgr.shape[:2]
+        bar = img_bgr[int(0.068 * h):int(0.095 * h), int(0.015 * w):int(0.400 * w)]
+        if bar.size == 0:
+            return None
+        hsv = cv2.cvtColor(bar, cv2.COLOR_BGR2HSV)
+        green = (hsv[:, :, 0] >= 45) & (hsv[:, :, 0] <= 95) & (hsv[:, :, 1] >= 60) & (hsv[:, :, 2] >= 100)
+        col_has_green = green.any(axis=0)
+        if not col_has_green.any():
+            return None
+        rightmost = int(np.where(col_has_green)[0][-1]) + 1
+        return max(0.0, min(1.0, float(rightmost) / float(bar.shape[1])))
+
+    def _resolve_node_scores(self, img_bgr: Optional[np.ndarray]) -> Tuple[Dict[str, float], bool]:
+        """Return (node_scores, allow_elite) dynamically adjusted for adaptive mode."""
+        if self.event_only or self.preference != "adaptive":
+            return self.node_scores, (self.preference == "elite_farm")
+
+        hp = self._estimate_hp_ratio(img_bgr)
+        if hp is not None and hp < 0.50:
+            logger.info(f"【智能自适应选路】当前血线偏低 (HP≈{hp*100:.0f}% < 50%) -> 切换【营地休整自保】权重，避开精英怪")
+            return {
+                'FIRE': 165.0,
+                'FIRE_SHOP': 155.0,
+                'QUESTION': 95.0,
+                'SWORD': -120.0,
+                'EMPTY': -100.0,
+                'FORBIDDEN_UNKNOWN': -1000.0,
+            }, False
+        if hp is None or hp >= 0.65:
+            hp_str = f"{hp*100:.0f}%" if hp is not None else "未知(默认健康)"
+            logger.info(f"【智能自适应选路】当前血线健康 (HP≈{hp_str}) -> 切换【商店+事件+战斗刷装】均衡权重")
+            return {
+                'FIRE_SHOP': 120.0,
+                'QUESTION': 105.0,
+                'SWORD': 85.0,
+                'FIRE': 75.0,
+                'EMPTY': -100.0,
+                'FORBIDDEN_UNKNOWN': 45.0,
+            }, True
+        logger.info(f"【智能自适应选路】当前血线中等 (HP≈{hp*100:.0f}%) -> 切换【稳健事件+商店】权重")
+        return {
+            'FIRE_SHOP': 115.0,
+            'QUESTION': 110.0,
+            'FIRE': 95.0,
+            'SWORD': 50.0,
+            'EMPTY': -100.0,
+            'FORBIDDEN_UNKNOWN': -400.0,
+        }, False
 
     @classmethod
     def _ensure_templates(cls):
@@ -336,19 +404,20 @@ class PathPlanner:
             for r in active_rows:
                 matched_branches.append((r, default_arrows[r]))
 
+        active_scores, allow_elite = self._resolve_node_scores(img_bgr)
         results = []
         for r, arr in matched_branches:
             n1 = grid.get((1, r), ('EMPTY', 0.0))[0]
             n2 = grid.get((2, r), ('EMPTY', 0.0))[0]
             n3 = grid.get((3, r), ('EMPTY', 0.0))[0]
 
-            s1 = self.node_scores.get(n1, -1000.0)
-            s2 = self.node_scores.get(n2, -1000.0)
-            s3 = self.node_scores.get(n3, -1000.0)
+            s1 = active_scores.get(n1, -1000.0)
+            s2 = active_scores.get(n2, -1000.0)
+            s3 = active_scores.get(n3, -1000.0)
 
             # Discounted path score: s1 + 0.7 * s2 + 0.5 * s3
             total = s1 + 0.7 * s2 + 0.5 * s3
-            if n1 == 'FORBIDDEN_UNKNOWN' or n2 == 'FORBIDDEN_UNKNOWN':
+            if (not allow_elite) and (n1 == 'FORBIDDEN_UNKNOWN' or n2 == 'FORBIDDEN_UNKNOWN'):
                 total -= 1000.0
 
             # Find matching hanging banner for this arrow
@@ -458,6 +527,24 @@ class PathPlanner:
             branch_index = arrow_order.index(best) + 1
         except ValueError:
             branch_index = 1
+
+        # 若在真实运行中（1.0s <= 间隔 < 15.0s）刚按过同一个非 1 号选路键但仍停留在选路界面
+        # （例如雪地动态飘雪的单一 Boss 房只有 1 号路而误按了 2 号键），立即回退改按 1 号键！
+        now_t = time.time()
+        dt = now_t - self._last_branch_time
+        if branch_index > 1 and self._last_branch_key == branch_index and (1.0 <= dt < 15.0):
+            self._branch_retry_idx += 1
+            fallback_order = [1, 2, 3]
+            if branch_index in fallback_order:
+                fallback_order.remove(branch_index)
+            branch_index = fallback_order[(self._branch_retry_idx - 1) % len(fallback_order)]
+            logger.warning(
+                f"【肉鸽选路自救】上次按键 {self._last_branch_key} 未能推进 (dt={dt:.1f}s，可能为单一 Boss 房仅有 1 号路) -> 改按编号键 {branch_index}..."
+            )
+        else:
+            self._branch_retry_idx = 0
+        self._last_branch_key = branch_index
+        self._last_branch_time = now_t
 
         # 简洁高亮：只精准标记选路箭头选项 (1/2/3)，不画多余的假 3D 悬崖/地块边框
         if getattr(ctx, "overlay", None):

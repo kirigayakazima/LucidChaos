@@ -46,8 +46,8 @@ class ChaosOrchestrator:
             max_retries=reroll_cfg.get("max_retries", 50)
         )
         sz_cfg = config.get("system_zero", {})
-        event_only = (self.mode == "system_zero" or sz_cfg.get("event_only", False))
-        pref = "event_only" if event_only else config.get("path_planning", {}).get("preference", "non_battle")
+        event_only = (self.mode == "system_zero" and sz_cfg.get("event_only", True))
+        pref = "event_only" if event_only else config.get("path_planning", {}).get("preference", "adaptive")
         self.path_planner = PathPlanner(
             preference=pref,
             event_only=event_only
@@ -62,6 +62,22 @@ class ChaosOrchestrator:
 
         self._last_log_time = 0.0
         self._last_logged_screen = ""
+        self.daily_runner = None
+        self.vt_runner = None
+        self.hs_runner = None
+        self.material_runner = None
+        if self.mode == "daily":
+            from ..logic.daily_runner import DailyTaskRunner
+            self.daily_runner = DailyTaskRunner(self.ctx, config, battle_mgr=self.battle_mgr)
+        elif self.mode == "virtual_tactical":
+            from ..logic.virtual_tactical_runner import VirtualTacticalRunner
+            self.vt_runner = VirtualTacticalRunner(self.ctx, config, battle_mgr=self.battle_mgr)
+        elif self.mode == "hyperspace_basin":
+            from ..logic.hyperspace_runner import HyperspaceRunner
+            self.hs_runner = HyperspaceRunner(self.ctx, config, battle_mgr=self.battle_mgr)
+        elif self.mode == "material_farm":
+            from ..logic.material_farm_runner import MaterialFarmRunner
+            self.material_runner = MaterialFarmRunner(self.ctx, config, battle_mgr=self.battle_mgr)
 
         # 自动取证（默认开，可在 config.debug.collect_fixtures 关掉）
         debug_cfg = config.get("debug", {}) if isinstance(config, dict) else {}
@@ -155,8 +171,18 @@ class ChaosOrchestrator:
         now = time.time()
         screen_name = game_state.screen.name
         if screen_name != self._last_logged_screen or (now - self._last_log_time > 4.0):
-            if self.mode == "system_zero":
+            if self.mode == "daily":
+                mode_tag = "【一键清日常】"
+            elif self.mode == "virtual_tactical":
+                mode_tag = "【虚拟战术模拟】"
+            elif self.mode == "hyperspace_basin":
+                mode_tag = "【超空间流域】"
+            elif self.mode == "material_farm":
+                mode_tag = "【刷材料】"
+            elif self.mode == "system_zero":
                 mode_tag = "【零号系统】"
+            elif self.mode == "galaxy_disaster":
+                mode_tag = "【银河系灾害】"
             elif self.mode == "main_story":
                 mode_tag = "【主线推进】"
             else:
@@ -172,7 +198,31 @@ class ChaosOrchestrator:
             return
 
         # Execution Routing based on Mode
-        if self.mode in ("main_story", "system_zero"):
+        if self.mode == "daily" and self.daily_runner is not None:
+            self.daily_runner.step(game_state)
+            if self.daily_runner.is_finished:
+                logger.info("【一键清日常】全部日常任务已安全执行完毕，自动停止。")
+                self.ctx.running = False
+            return
+        elif self.mode == "virtual_tactical" and self.vt_runner is not None:
+            self.vt_runner.step(game_state)
+            if self.vt_runner.is_finished:
+                logger.info("【虚拟战术模拟】全部体验关卡已安全通关并领奖，自动停止。")
+                self.ctx.running = False
+            return
+        elif self.mode == "hyperspace_basin" and self.hs_runner is not None:
+            self.hs_runner.step(game_state)
+            if self.hs_runner.is_finished:
+                logger.info("【超空间流域】当前次元黄昏可刷关卡已全部处理完毕，自动停止。")
+                self.ctx.running = False
+            return
+        elif self.mode == "material_farm" and self.material_runner is not None:
+            self.material_runner.step(game_state)
+            if self.material_runner.is_finished:
+                logger.info("【刷材料】当前模擬戰鬥訓練刷取任务已完成，自动停止。")
+                self.ctx.running = False
+            return
+        elif self.mode in ("main_story", "system_zero", "galaxy_disaster"):
             self.story_pusher.step(game_state)
         else:
             # FSM State execution for labyrinth
@@ -204,6 +254,9 @@ class ChaosOrchestrator:
         route = getattr(getattr(game_state, "route", None), "value", "") or ""
         decision = self.stuck_guard.update(img, action=action, route=route)
         if decision is None:
+            return
+        # 战斗托管（原生 AUTO 观战）期间脚本本就不发动作，不能把战前残留的 last_action 当成“同一动作重复卡死”而误按 E 结束回合
+        if route == "战斗中" and decision.level in (1, 2) and "同一动作连续重复" in (decision.reason or ""):
             return
 
         logger.warning(

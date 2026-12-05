@@ -10,8 +10,10 @@ from PySide6.QtWidgets import (
 from qfluentwidgets import (
     PrimaryPushButton, PushButton, TextEdit, CardWidget,
     IconWidget, FluentIcon as FIF, BodyLabel, TitleLabel, SubtitleLabel,
-    CaptionLabel, StrongBodyLabel, ProgressBar
+    CaptionLabel, StrongBodyLabel, ProgressBar, ComboBox
 )
+
+from .settings_interface import MODE_OPTIONS
 
 class StatCard(CardWidget):
     """Small card showing a single stat metric (e.g. 运行时间 / 循环次数)."""
@@ -43,6 +45,7 @@ class HomeInterface(QWidget):
     """Home Dashboard Page."""
     start_requested = Signal()
     stop_requested = Signal()
+    mode_changed = Signal(str)
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -66,6 +69,13 @@ class HomeInterface(QWidget):
         title_box.addWidget(self.sub_lbl)
         header_layout.addLayout(title_box)
         header_layout.addStretch(1)
+
+        # Quick Mode Switcher
+        self.combo_quick_mode = ComboBox(self)
+        self.combo_quick_mode.setMinimumWidth(260)
+        self.combo_quick_mode.addItems([label for _, label in MODE_OPTIONS])
+        self.combo_quick_mode.currentIndexChanged.connect(self._on_quick_mode_changed)
+        header_layout.addWidget(self.combo_quick_mode)
 
         # Big Action Button
         self.btn_toggle = PrimaryPushButton(FIF.PLAY, "启动挂机 (F8)", self)
@@ -122,6 +132,17 @@ class HomeInterface(QWidget):
         else:
             self.stop_requested.emit()
 
+    def _on_quick_mode_changed(self, idx: int):
+        if 0 <= idx < len(MODE_OPTIONS):
+            self.mode_changed.emit(MODE_OPTIONS[idx][0])
+
+    def set_mode_value(self, mode_key: str):
+        mode_keys = [k for k, _ in MODE_OPTIONS]
+        if mode_key in mode_keys:
+            self.combo_quick_mode.blockSignals(True)
+            self.combo_quick_mode.setCurrentIndex(mode_keys.index(mode_key))
+            self.combo_quick_mode.blockSignals(False)
+
     def set_running_state(self, is_running: bool):
         self._is_running = is_running
         if is_running:
@@ -158,13 +179,16 @@ class HomeInterface(QWidget):
         elif level == "ERROR":
             color = "#FF5252"
             font_weight = "bold"
-        elif "【流程进度" in safe_msg or "【自动化控制台】" in safe_msg or "【系统就绪】" in safe_msg:
+        elif "【流程进度" in safe_msg or "【自动化控制台】" in safe_msg or "【系统就绪】" in safe_msg or "【一键清日常】" in safe_msg or "【虚拟战术模拟】" in safe_msg or "【体验关】" in safe_msg or "【超空间流域】" in safe_msg or "【刷材料】" in safe_msg:
             color = "#00E5FF"
             font_weight = "bold"
-        elif "【法典选择】" in safe_msg or "【零号系统】" in safe_msg or "【卡厄思" in safe_msg or "【大厅" in safe_msg:
+        elif "【法典选择】" in safe_msg or "【零号系统】" in safe_msg or "【卡厄思" in safe_msg or "【大厅" in safe_msg or "【方舟都市" in safe_msg or "【日常领奖" in safe_msg:
             color = "#40C4FF"
-        elif "【战斗" in safe_msg or "【出牌" in safe_msg or "【战斗技能】" in safe_msg or "【回合】" in safe_msg:
+        elif "【战斗" in safe_msg or "【出牌" in safe_msg or "【战斗技能】" in safe_msg or "【回合】" in safe_msg or "【清体力】" in safe_msg:
             color = "#FF4081"
+        elif "【安全拦截】" in safe_msg:
+            color = "#FFB300"
+            font_weight = "bold"
         elif "【肉鸽选路】" in safe_msg or "【肉鸽前行】" in safe_msg or "【路线】" in safe_msg:
             color = "#29B6F6"
         elif "【局内事件" in safe_msg or "【多对话框" in safe_msg or "【灵光一闪" in safe_msg or "【获得装备" in safe_msg or "成功" in safe_msg or "锁定" in safe_msg:
