@@ -75,6 +75,8 @@ class GlobalStuckGuard:
         self._repeat_action = 0              # 同一动作连续重复次数（与画面是否变化无关）
         self._episode_done: set = set()      # 本回合已经用过的级别
         self._last_level = 0
+        # A↔B / A→B→C 死循环振荡窗口（检测画面交替变化但实际陷入往返死循环，满 10 轮主动安全停止汇报）
+        self._osc_window: List[tuple] = []
 
     # 兼容旧名字（日志/测试里用过 stuck_rounds）
     @property
@@ -138,6 +140,27 @@ class GlobalStuckGuard:
         else:
             self._repeat_action = 0
         self._last_action = action
+
+        # 更新 A↔B 振荡死循环检测窗口（排除正常战斗观战与慢场景对白）
+        if action and route not in self.slow_routes and route != "战斗中":
+            # 去掉随机抖动像素坐标，保留语义标签（如 "【梦境模式】点击治療中心"）
+            parts = action.split(" ", 1)
+            action_key = parts[1].strip() if len(parts) > 1 and parts[1].strip() else action
+            self._osc_window.append((route, action_key))
+            if len(self._osc_window) > 20:
+                self._osc_window.pop(0)
+            if self.stop and len(self._osc_window) >= 20 and 2 <= len(set(self._osc_window)) <= 3 and 4 not in self._episode_done:
+                uniq = sorted({f"{r}:{a}" for r, a in self._osc_window})
+                self._osc_window.clear()
+                return StuckDecision(
+                    level=4,
+                    reason=f"检测到 A↔B 往返死循环（连续 20 步仅在 {len(uniq)} 个动作间循环 >= 10 次: {uniq}）",
+                    stuck_rounds=20,
+                    route=route,
+                    action=action,
+                )
+        elif route == "战斗中":
+            self._osc_window.clear()
 
         if not same and not repeating:
             # 画面变了 + 动作也变了 => 真的推进了，完全放手

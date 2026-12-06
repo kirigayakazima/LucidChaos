@@ -99,9 +99,9 @@ class SceneEvaluators:
         if any(w in text_corpus for w in ["EP", "連鎖結晶", "查看內容", "長按卡牌"]):
             score -= 60.0
 
-        # Veto: 梦境模式与治疗中心
-        if any(w in text_corpus for w in ["夢境模式", "梦境模式", "治療中心", "治疗中心", "消除記憶", "消除记忆"]):
-            return 0.0, {"veto": "dream_or_treatment_screen", "cyan_ratio": round(cyan_ratio, 4)}
+        # Veto: 梦境模式、治疗中心与德朗商店货架（绝不能把商店货架误判成肉鸽选路而按 1/2 乱买商店卡片！）
+        if any(w in text_corpus for w in ["夢境模式", "梦境模式", "治療中心", "治疗中心", "消除記憶", "消除记忆", "德朗商店", "售罄", "售馨", "剩餘次", "剩余次", "移除卡牌", "F5"]):
+            return 0.0, {"veto": "dream_treatment_or_shop_screen", "cyan_ratio": round(cyan_ratio, 4)}
 
         # 反否决（形状）：右上角那条**橙色 XP/进度条**是关卡奖励结算界面的形状特征，
         # 有它就绝不可能是肉鸽选路（实测只有结算界面有，选路图 0 条）。
@@ -353,8 +353,10 @@ class SceneEvaluators:
         if boss_pink >= 0.07:
             score += 25.0
 
-        # Feature 1: Battle HUD elements (EP, 連鎖結晶, 回合) —— 文字已是辅助判据
-        if any(k in text_corpus for k in ["EP", "回合", "TURN", "連鎖結晶", "连锁结晶"]):
+        # Feature 1: Battle HUD elements (EP, 連鎖結晶, 回合, 结束回合确认弹窗) —— 文字已是辅助判据
+        if any(k in text_corpus for k in ["結束這回合", "结束这回合", "可用的卡牌", "在手牌中", "不使用它們", "不使用它们"]):
+            score += 80.0
+        elif any(k in text_corpus for k in ["EP", "回合", "TURN", "連鎖結晶", "连锁结晶"]):
             score += 60.0
 
         # Feature 2: Top-right auto battle capsule (rx: 0.85~0.91, ry: 0.025~0.085)
@@ -402,7 +404,7 @@ class SceneEvaluators:
         has_real_combat_evidence = (
             hand_edge >= 0.08 or
             boss_pink >= 0.07 or
-            any(k in text_corpus for k in ["EP", "回合", "TURN", "連鎖結晶", "连锁结晶"]) or
+            any(k in text_corpus for k in ["EP", "回合", "TURN", "連鎖結晶", "连锁结晶", "結束這回合", "结束这回合", "可用的卡牌", "在手牌中", "不使用它們", "不使用它们"]) or
             combat_keys or deck_match
         )
         if not has_real_combat_evidence:
@@ -423,9 +425,11 @@ class SceneEvaluators:
         if any(k in text_corpus for k in ["欲移除的卡牌", "欲移除", "移除的卡牌", "移除卡牌", "移除1張", "移除1张"]):
             return 0.0, {"veto": "card_remove_screen"}
 
-        # Veto: 命运选择界面（選擇您的命運 / 您的命運 / 命运3选1）
-        if any(k in text_corpus for k in ["選擇您的命運", "选择您的命运", "您的命運", "您的命运", "選擇命運", "选择命运"]) or (
-            any(k in text_corpus for k in ["命運", "命运"]) and any(k in text_corpus for k in ["ENTER", "F1", "AP1", "確認", "确认"])
+        # Veto: 命运选择界面（選擇您的命運 / 您的命運 / 命运3选1；排除手牌名含"命運"如吞噬命運之花时的战斗结束确认框）
+        if not any(k in text_corpus for k in ["結束這回合", "结束这回合", "可用的卡牌", "在手牌中", "吞噬命運"]) and (
+            any(k in text_corpus for k in ["選擇您的命運", "选择您的命运", "您的命運", "您的命运", "選擇命運", "选择命运"]) or (
+                any(k in text_corpus for k in ["命運", "命运"]) and any(k in text_corpus for k in ["ENTER", "F1", "AP1", "確認", "确认"])
+            )
         ):
             return 0.0, {"veto": "fate_select_screen"}
 
@@ -451,10 +455,13 @@ class SceneEvaluators:
         score = 0.0
 
         if any(k in text_corpus for k in ["休息 (免費)", "休息(免費)", "安全區域", "安全区", "德朗商店"]) or (
-            any(k in text_corpus for k in ["移除卡牌", "剩餘次數", "剩余次数"])
-            and any(k in text_corpus for k in ["離開", "离开", "免費", "免费", "特價", "特价"])
+            any(k in text_corpus for k in ["移除卡牌", "剩餘次", "剩余次", "售罄", "售馨", "F5"])
+            and any(k in text_corpus for k in ["離開", "离开", "免費", "免费", "特價", "特价", "售罄", "售馨", "F5", "ESC", "F1"])
+        ) or (
+            any(k in text_corpus for k in ["休息", "体息"])
+            and any(k in text_corpus for k in ["無法使用", "无法使用", "訓練", "訓鍊", "训练", "冥想"])
         ):
-            score += 85.0
+            score += 90.0
         elif any(k in text_corpus for k in ["HP恢復", "HP恢复", "壓力恢復", "压力恢复"]) and any(k in text_corpus for k in ["確認", "确认", "取消"]):
             score += 90.0
         elif "營地" in text_corpus or "营地" in text_corpus:
@@ -503,9 +510,9 @@ class SceneEvaluators:
         if any(k in text_corpus for k in [
             "選擇戰鬥員", "选择战斗员", "請選擇戰鬥員", "请选择战斗员",
             "選擇裝備", "选择装备", "請選擇裝備", "请选择装备", "请摆装備", "請擺裝備",
-            "提煉", "提炼", "提烦", "0/120pt",
+            "提煉", "提炼", "提烦", "0/120pt", "130pt", "140pt", "150pt",
             "欲領取卡牌", "欲领取卡牌", "撑欲取卡牌", "撐欲取卡牌",
-        ] + reforge_god_kws):
+        ] + reforge_god_kws) or re.search(r"\d+/\d+pt", text_corpus, re.IGNORECASE):
             score += 55.0
         elif any(k in text_corpus for k in ["裝備", "装备", "装備"]) and score >= 40:
             score += 30.0
@@ -710,6 +717,10 @@ class SceneEvaluators:
         # Veto 4: 配置队伍/登场怪物界面（非战胜结算画面）
         if any(k in text_corpus for k in ["配置隊伍", "配置队伍", "配置伍", "登場怪物", "登场怪物"]) and not any(k in text_corpus for k in ["戰鬥結束", "战斗结束", "VICTORY", "勝利", "胜利"]):
             return 0.0, {"veto": "team_config_screen"}
+
+        # Veto 5: 开局神之祝福 / 局内事件选项（选项描述含「信用點」+ 紫色选项框，绝非战后结算）
+        if any(k in text_corpus for k in ["祝福", "靈光一閃", "靈光一闪", "靈光一罔", "灵光一闪", "移除1張", "移除2張", "移除1张", "移除2张", "對祝福表示", "選擇痛苦", "選摆痛苦"]):
+            return 0.0, {"veto": "blessing_or_event_screen"}
 
         return max(0.0, min(100.0, score)), det
 

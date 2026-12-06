@@ -22,7 +22,7 @@ from ..logic.archive_manager import ArchiveManager
 from ..logic.watchdog import Watchdog
 
 from ..logic.story_pusher import StoryPusher
-from ..router.scene_types import should_activate_speed
+from ..router.scene_types import SceneType, should_activate_speed, text_locked_scene
 
 logger = logging.getLogger("Orchestrator")
 
@@ -92,6 +92,13 @@ class ChaosOrchestrator:
         else:
             self.fixture_collector = None
 
+        # 全节点去重图鉴采集器（每遇到一个新奇遇/商店/装备/中立卡节点，自动存一份 1280px JPG + OCR JSON，不覆盖）
+        from ..core.knowledge_collector import KnowledgeCollector
+        self.knowledge_collector = KnowledgeCollector(
+            enabled=bool(debug_cfg.get("collect_knowledge", True)),
+            max_gallery=int(debug_cfg.get("max_gallery", 300)),
+        )
+
         # 全局卡死守卫（默认开，`config.debug.stuck_guard` 可调；stop=0 表示不自动停止）
         guard_cfg = debug_cfg.get("stuck_guard", {}) if isinstance(debug_cfg, dict) else {}
         if guard_cfg.get("enabled", True):
@@ -113,6 +120,30 @@ class ChaosOrchestrator:
             self.ctx.input.DIGIT_PRESS_TIMES = max(1, times)
         except Exception as e:  # noqa: BLE001
             logger.debug(f"读取 input.digit_press_times 失败（用默认 2）: {e}")
+
+        # 动作节拍缩放倍率（默认 1.0；调低如 0.55~0.65 可大幅压缩局内操作间隔）
+        try:
+            sys_cfg = config.get("system", {}) if isinstance(config, dict) else {}
+            self.ctx.input.delay_scale = float(sys_cfg.get("action_delay_multiplier", 1.0))
+        except Exception:  # noqa: BLE001
+            self.ctx.input.delay_scale = 1.0
+
+        # 局数与循环模式控制（run_mode: 'single'=非循环单局 / 'loop'=循环模式，上限 max_runs）
+        rc_cfg = (config.get("run_control", {}) if isinstance(config, dict) else {}) or {}
+        self.run_mode = str(rc_cfg.get("run_mode", "loop") or "loop").strip().lower()
+        if self.run_mode not in ("single", "loop"):
+            self.run_mode = "loop"
+        self.max_runs = max(0, int(rc_cfg.get("max_runs", 20) or 0))
+        self._target_runs = 1 if self.run_mode == "single" else self.max_runs
+        self._runs_completed = 0
+        self._in_active_run = False
+        self._run_finishing = False
+        self._outer_hub_streak = 0
+        if self.mode in ("galaxy_disaster", "system_zero", "labyrinth"):
+            mode_desc = "非循环模式(单局)" if self.run_mode == "single" else (
+                f"循环模式(上限 {self._target_runs} 局)" if self._target_runs > 0 else "循环模式(不限局数)"
+            )
+            logger.info(f"【局数控制】已启用 {mode_desc}")
 
         # Start at INIT
         self.ctx.transition_to(InitState(self))
@@ -223,11 +254,20 @@ class ChaosOrchestrator:
                 self.ctx.running = False
             return
         elif self.mode in ("main_story", "system_zero", "galaxy_disaster"):
+            # 局数控制前置检查：若本局已打完并回到外层大厅/活动页，绝不误点进入下一局，直接结算局数并按配置退出
+            if self._check_run_control_before(game_state):
+                return
+            # 清空上一帧残留的 last_action，避免战斗观战/黑屏静默等待期间把战前旧动作误算成"连续重复 10 次"
+            self.ctx.input.last_action = ""
             self.story_pusher.step(game_state)
+            self._update_run_control_after(game_state)
         else:
+            if self._check_run_control_before(game_state):
+                return
             # FSM State execution for labyrinth
             if self.ctx.current_state:
                 self.ctx.current_state.step(game_state)
+            self._update_run_control_after(game_state)
 
         # 局内常驻 2X 补刀：右上角 ⏩/AUTO 没点亮就点亮（放在场景动作之后，不抢主动作）
         self._ensure_speed_2x(img, game_state)
@@ -241,8 +281,105 @@ class ChaosOrchestrator:
                 screen=game_state.screen.name,
             )
 
+        # 全节点去重图鉴采集（按节点指纹去重留存原图 + 全量 JSONL 决策日志，供 5~10 轮后离线全局调优）
+        if getattr(self, "knowledge_collector", None) is not None:
+            route_val = getattr(getattr(game_state, "route", None), "value", "") or ""
+            self.knowledge_collector.record(
+                img,
+                route=route_val,
+                targets=getattr(frame, "targets", None),
+                action=getattr(self.ctx.input, "last_action", "") or "",
+                decision=getattr(game_state, "decision", ""),
+            )
+
         # 全局卡死守卫：发现"原地打转"就逐级自救，实在不行**安全停止**（主人不用再 Ctrl+C）
         self._run_stuck_guard(img, game_state)
+
+    # -------------------------------------------------------------
+    # 局数与单次/循环模式控制
+    # -------------------------------------------------------------
+    _IN_RUN_SCENES = frozenset({
+        SceneType.BATTLE,
+        SceneType.ROGUELIKE_MAP,
+        SceneType.CAMP_SHOP,
+        SceneType.EVENT_CHOICE,
+        SceneType.EPIPHANY_HERO,
+        SceneType.EPIPHANY_CARDS,
+        SceneType.EQUIP_ASSIGN,
+    })
+    _FINISHING_SCENES = frozenset({
+        SceneType.SETTLEMENT_LOOT,
+        SceneType.DREAM_MODE,
+        SceneType.TREATMENT_CENTER,
+    })
+    _OUTER_HUB_SCENES = frozenset({
+        SceneType.HOME_LOBBY,
+        SceneType.GALAXY_DISASTER,
+        SceneType.CHAOS_SELECT,
+        SceneType.SYSTEM_ZERO_LOBBY,
+        SceneType.CODEX_SELECT,
+    })
+
+    def _check_run_control_before(self, game_state: GameState) -> bool:
+        """
+        在进入新一帧路由动作前检查：若当前正在追踪一局肉鸽且已回到外层大厅/活动页，
+        说明本局已彻底结算完毕 -> 累加已完成局数，达到上限则安全停止（绝不误点开下一局）。
+        返回 True 表示本帧已拦截/停止，调用方应直接 return。
+        """
+        if self.mode not in ("galaxy_disaster", "system_zero", "labyrinth"):
+            return False
+        if self._target_runs <= 0 or not self._in_active_run:
+            return False
+
+        text_corpus = " ".join(game_state.raw_texts or [])
+        locked = text_locked_scene(text_corpus)
+        if locked is not None and locked[0] in self._OUTER_HUB_SCENES:
+            if self._run_finishing or self._outer_hub_streak >= 1:
+                self._runs_completed += 1
+                self._in_active_run = False
+                self._run_finishing = False
+                self._outer_hub_streak = 0
+                logger.info(
+                    f"【局数控制】检测到第 {self._runs_completed} 局已完成并返回 [{locked[0].value}] "
+                    f"(进度: {self._runs_completed}/{self._target_runs}, 模式: {self.run_mode})"
+                )
+                if self._runs_completed >= self._target_runs:
+                    logger.info(
+                        f"【局数控制】已达到设定局数上限 ({self._runs_completed}/{self._target_runs})，安全退出脚本！"
+                    )
+                    self.ctx.running = False
+                    return True
+                return False
+            # 首次看到外层界面且尚未见过结算页 -> 静默确认 1 帧（不点任何按钮），防单帧 OCR 误判
+            self._outer_hub_streak += 1
+            logger.info(f"【局数控制】检测到外层界面 [{locked[0].value}]，静默二次确认本局是否已结束...")
+            time.sleep(0.6)
+            return True
+
+        self._outer_hub_streak = 0
+        return False
+
+    def _update_run_control_after(self, game_state: GameState) -> None:
+        """根据本帧路由结果维护局内/结算状态机。"""
+        if self.mode not in ("galaxy_disaster", "system_zero", "labyrinth"):
+            return
+        route = getattr(game_state, "route", None)
+        if route in self._IN_RUN_SCENES:
+            if not self._in_active_run:
+                self._in_active_run = True
+                self._run_finishing = False
+                self._outer_hub_streak = 0
+                limit_str = "单局" if self.run_mode == "single" else (
+                    f"{self._target_runs} 局" if self._target_runs > 0 else "不限"
+                )
+                logger.info(f"【局数控制】已进入第 {self._runs_completed + 1} 局局内流程 (目标: {limit_str})")
+            return
+        if self._in_active_run:
+            text_corpus = " ".join(game_state.raw_texts or [])
+            if route in self._FINISHING_SCENES or any(
+                w in text_corpus for w in ("觸發精神異常", "触发精神异常", "探索完成", "探索失敗", "探索失败", "作戰結束", "作战结束")
+            ):
+                self._run_finishing = True
 
     # -------------------------------------------------------------
     # 全局卡死守卫
@@ -255,8 +392,8 @@ class ChaosOrchestrator:
         decision = self.stuck_guard.update(img, action=action, route=route)
         if decision is None:
             return
-        # 战斗托管（原生 AUTO 观战）期间脚本本就不发动作，不能把战前残留的 last_action 当成“同一动作重复卡死”而误按 E 结束回合
-        if route == "战斗中" and decision.level in (1, 2) and "同一动作连续重复" in (decision.reason or ""):
+        # 战斗托管（原生 AUTO 观战）期间脚本本就不发动作，画面在正常变化时绝不能把战前残留的 last_action 当成“同一动作重复卡死”而触发级别 1/2/3/4
+        if route == "战斗中" and "同一动作连续重复" in (decision.reason or ""):
             return
 
         logger.warning(

@@ -407,9 +407,10 @@ class StoryPusher:
             if raw_img is None:
                 return False
 
+        h, w = raw_img.shape[:2]
         text_corpus = " ".join(state.raw_texts)
 
-        # 1. Check [進入] Buttons: Full-Screen Stage, Side Drawer, OR Team Prep (配置隊伍)
+        # 1. Check [進入] / [觀看故事] Buttons: Full-Screen Stage, Side Drawer, OR Team Prep (配置隊伍)
         # Find 【進入】 button.
         # ⚠️ 真机踩坑：抽屉里有正文 `和阿黛海特一起進入夢中的世界` 含「進入」，
         # 旧写法 `locate_text("進入")` 会命中**正文行**（rx .742 / ry .335），
@@ -420,13 +421,14 @@ class StoryPusher:
         BTN_REGION = (0.55, 0.80, 1.00, 1.00)
         enter_btn = None
         if target_list:
-            enter_btn = self.ctx.vision.pick_text(target_list, "進入", min_score=0.4, region=BTN_REGION)
-            if enter_btn is None:
-                enter_btn = self.ctx.vision.pick_text(target_list, "进入", min_score=0.4, region=BTN_REGION)
+            for kw in ("進入", "进入", "觀看故事", "观看故事"):
+                enter_btn = self.ctx.vision.pick_text(target_list, kw, min_score=0.4, region=BTN_REGION)
+                if enter_btn is not None:
+                    break
         enter_pos = None
         if enter_btn is not None and enter_btn.center_rel[0] > 0.65 and enter_btn.center_rel[1] > 0.75:
             enter_pos = (enter_btn.center_rel[0], enter_btn.center_rel[1], f"OCR『{enter_btn.text}』")
-        else:
+        elif "撤退" not in text_corpus:
             from ..core.features import find_button as _find_button
             btn = _find_button(raw_img, region=(0.55, 0.84, 1.00, 0.99),
                                colors=("purple", "orange"), min_pixels=4000)
@@ -448,9 +450,11 @@ class StoryPusher:
         is_cleared_drawer = any(w in text_corpus for w in ["重新觀看", "重新观看", "重新挑戰", "重新挑战", "再次觀看", "再次观看"])
         if is_cleared_drawer:
             logger.warning("【关卡抽屉】检测到已通关关卡详情（显示【重新觀看/重新挑戰】而非【進入】），判定为误触！")
-            logger.info("【关卡抽屉】点击右上角 [X] 或左侧暗色背景退回主线大地图...")
-            self.ctx.input.click_area_rel(0.935, 0.045, 0.965, 0.085, delay_after=0.6)
-            self.ctx.input.click_rel(0.25, 0.50, delay_after=1.0)
+            logger.info("【关卡抽屉】点击右上角 [X] 关闭抽屉并向左拖动地图以展现右侧未通关节点...")
+            self.ctx.input.click_area_rel(0.950, 0.070, 0.980, 0.105, delay_after=0.5, label="【已通关抽屉】点击[X]")
+            self.ctx.input.click_rel(0.25, 0.50, delay_after=0.5, label="【已通关抽屉】点击空白关闭")
+            self.ctx.input.drag_rel(0.80, 0.50, 0.25, 0.50, steps=25, duration=0.45)
+            time.sleep(0.8)
             self.map_swipe_count = getattr(self, "map_swipe_count", 0) + 1
             return True
 
@@ -564,9 +568,17 @@ class StoryPusher:
                     return True
 
         # 若无治療中心（例如「透過按鍵可啟用夢境模式 / 一週內不再顯示 / 確認」弹窗），点击右下角【確認】
-        if any(w in corpus for w in ["一週內不再顯示", "一周内不再显示", "不再顯示", "不再显示", "不再示", "遇内", "透過", "啟用夢境模式", "启用梦境模式"]) and not any(w in corpus for w in ["治療中心", "治疗中心"]):
-            logger.info("【梦境模式】检测到常规梦境模式确认弹窗（无深层创伤治疗入口），点击右下角【確認】...")
-            self.ctx.input.click_area_rel(0.80, 0.84, 0.96, 0.92, delay_after=1.5, label="【梦境模式】確認")
+        if any(
+            w in corpus for w in [
+                "一週內不再顯示", "一周内不再显示", "不再顯示", "不再显示", "不再示", "不再无示",
+                "遇内", "调内", "透過", "透遏", "啟用夢境模式", "启用梦境模式",
+                "存檔資料價值", "存檔资料價值", "崩潰加", "崩溃加",
+            ]
+        ) and not any(w in corpus for w in ["治療中心", "治疗中心"]):
+            logger.info("【梦境模式】检测到常规梦境模式确认弹窗（无深层创伤治疗入口），勾选不再显示并点击右下角【確認】...")
+            self.ctx.input.click_rel(0.650, 0.876, delay_after=0.35, label="【梦境模式】勾选一周内不再显示")
+            self.ctx.input.click_area_rel(0.80, 0.84, 0.96, 0.92, delay_after=1.2, label="【梦境模式】確認")
+            self.ctx.input.tap_action("confirm", delay_after=0.8, label="【梦境模式】ENTER確認")
             return True
 
         # 视觉/固定坐标兜底：左下角浅绿色胶囊框 (0.088, 0.917)
@@ -700,32 +712,46 @@ class StoryPusher:
             if raw_img is None:
                 return False
 
+        text_corpus = " ".join(getattr(state, "raw_texts", None) or [])
+        auto_skip = bool((self.config.get("main_story", {}) or {}).get("auto_skip_dialog", True))
+
+        # 0. 若已在「確定要跳過當前對話嗎？」弹窗 -> 先按 CTRL 勾选下次不再提示，再按 ENTER 极速确认跳过！
+        if any(w in text_corpus for w in ("跳過當前", "跳过当前", "跳過当前", "跳過這個故事", "跳过这个故事", "確定要跳過", "确定要跳過", "确定要跳过")):
+            if any(w in text_corpus for w in ("下次登入前", "不再顯示", "不再显示", "不再示")):
+                self.ctx.input.tap_action("toggle_speed", delay_after=0.25, label="【剧情跳过】CTRL勾选不再提示")
+            logger.info("【剧情跳过】检测到跳过确认弹窗 -> 按 ENTER 极速跳过整段剧情...")
+            self.ctx.input.tap_action("confirm", delay_after=1.0, label="【剧情跳过】ENTER确认跳过")
+            return True
+
+        # 0.5 若误开了剧情右上角菜单栏（End + ESC）-> 先按 ESC 关闭菜单
+        if "End" in text_corpus and "ESC" in text_corpus and "SPACE" in text_corpus:
+            logger.info("【剧情菜单】检测到剧情右上角菜单栏展开 -> 按 ESC 关闭...")
+            self.ctx.input.tap_action("cancel", delay_after=0.4, label="【剧情】关闭菜单(ESC)")
+            return True
+
         icon_count, has_skip, has_mid, has_menu, is_mid_active = self.inspect_top_right_icons(raw_img)
 
-        # 1. Permanent Fast-Forward (⏩) —— 键盘优先：CTRL = 切換倍速（官方快捷键）
-        #    注意 CTRL 是**切换型**，所以只在"判定为未点亮"时才按（否则会把 2X 关掉）
-        if has_mid and not is_mid_active:
-            logger.info("【剧情加速】右上角 ⏩ 未点亮 -> 按 CTRL 切换倍速（官方快捷键：切換倍速）...")
+        # 1. Permanent Fast-Forward (⏩) —— 带 15s 冷却，绝不能因为 16:10 图标偏移每帧反复按 CTRL 把倍速来回开关！
+        now_ts = time.time()
+        if has_mid and not is_mid_active and (now_ts - getattr(self, "_last_dialog_ctrl_ts", 0.0)) >= 15.0:
+            self._last_dialog_ctrl_ts = now_ts
+            logger.info("【剧情加速】右上角 ⏩ 未点亮 -> 按 CTRL 切换倍速（15s 冷却防来回开关）...")
             self.ctx.input.tap_action("toggle_speed", delay_after=0.35, label="【常驻加速】2X(CTRL键)")
 
-        # 2. Skip Button —— 键盘优先：Z = 跳過（官方快捷键）
-        if has_skip:
-            logger.info(f"【剧情跳过】检测到右上角【▷| 跳过】(图标数: {icon_count}) -> 按 Z 跳过...")
-            self.ctx.input.tap_action("skip_cutscene", delay_after=0.5, label="【剧情】跳过(Z键)")
-            time.sleep(0.3)
-            sub_img = self.ctx.capture.capture()
-            if sub_img is not None:
-                sub_targets = self.ctx.vision.locate_all_texts(sub_img)
-                skip_confirm = next((t for t in sub_targets 
-                                     if any(k in t.text for k in ["跳过", "跳過", "确定", "確定", "确认"]) 
-                                     and 0.30 < t.center_rel[1] < 0.80), None)
-                if skip_confirm:
-                    logger.info(f"【主线剧情】点击跳过确认弹窗 [{skip_confirm.text}]...")
-                    self.ctx.input.click_target(skip_confirm, delay_after=1.0, label="【弹窗】确认跳过")
-                    return True
-                else:
-                    # 弹窗确认按钮找不到时，回车通常就是"确定"（官方：確認 = ENTER）
-                    self.ctx.input.tap_action("confirm", delay_after=0.5, label="【弹窗】确认跳过(ENTER)")
+        # 2. Skip Button —— 键盘优先：Z = 跳過；
+        #    注意：普通可跳过剧情右上角同样有 `▷| Z / R / >> CTRL / ≡ Q`，不能把 `CTRL + R/Q` 当成不可跳过！
+        #    改为带 6s 冷却尝试按 Z（若当前有跳过键则一秒整段跳过；若是战中不可跳过过场，冷却期间自动用 SPACE 推进，绝不原地死按 Z）
+        z_just_tried = (now_ts - getattr(self, "_last_z_try_ts", 0.0)) < 6.0
+        has_top_right_z = any(
+            getattr(t, "text", "").strip().upper() == "Z"
+            and getattr(t, "center_rel", (0, 0))[0] >= 0.70
+            and getattr(t, "center_rel", (0, 0))[1] <= 0.18
+            for t in (getattr(state, "targets", None) or [])
+        )
+        if (has_skip or has_top_right_z or (auto_skip and self.config.get("mode") == "main_story" and "SPACE" in text_corpus)) and not z_just_tried:
+            self._last_z_try_ts = now_ts
+            logger.info(f"【剧情跳过】尝试极速跳过当前剧情 (has_skip={has_skip}, ocr_z={has_top_right_z}) -> 按 Z 跳过...")
+            self.ctx.input.tap_action("skip_cutscene", delay_after=0.6, label="【剧情】跳过(Z键)")
             return True
 
         # 3. Skip Modal popup check
@@ -823,9 +849,9 @@ class StoryPusher:
         # 首领战 (BOSS / LOCKED)：仅在确认是 BOSS 战且配置允许时接管出牌
         if is_boss:
             if self.boss_action == "auto":
-                logger.info("【BOSS战】首领战 -> 按 boss_action=auto **接管出牌**"
-                            "（BOSS 战原生 AUTO 被锁，用编号键出牌 + E 结束回合）...")
-                return self.battle_mgr.play_round(state, raw_img=raw_img)
+                is_story_mode = (self.config.get("mode") == "main_story")
+                logger.info(f"【BOSS战】首领战 -> 按 boss_action=auto **接管出牌** (allow_enhance={is_story_mode})...")
+                return self.battle_mgr.play_round(state, raw_img=raw_img, allow_enhance=is_story_mode)
             else:
                 logger.warning("【BOSS战】检测到当前为首领战且 boss_action!=auto，脚本等待玩家手动操作...")
                 time.sleep(2.0)

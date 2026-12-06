@@ -4,6 +4,7 @@ from PyInstaller.utils.hooks import collect_all, collect_data_files
 datas = [
     ('lucid_chaos/templates', 'lucid_chaos/templates'),
     ('lucid_chaos/config.json', 'lucid_chaos'),
+    ('lucid_chaos/rl/weights', 'lucid_chaos/rl/weights'),
 ]
 binaries = []
 hiddenimports = [
@@ -22,12 +23,24 @@ hiddenimports = [
     'lucid_chaos.core.features',
     'lucid_chaos.core.text_match',
     'lucid_chaos.core.stuck_guard',
+    'lucid_chaos.core.overlay',
+    'lucid_chaos.core.sample_logger',
+    'lucid_chaos.core.knowledge_collector',
+    'lucid_chaos.core.fixture_collector',
     'lucid_chaos.logic',
     'lucid_chaos.logic.node_engine',
     'lucid_chaos.logic.battle_manager',
     'lucid_chaos.logic.path_planner',
     'lucid_chaos.logic.story_pusher',
     'lucid_chaos.logic.daily_runner',
+    'lucid_chaos.logic.virtual_tactical_runner',
+    'lucid_chaos.logic.hyperspace_runner',
+    'lucid_chaos.logic.material_farm_runner',
+    'lucid_chaos.logic.economy_planner',
+    'lucid_chaos.logic.build_preferences',
+    'lucid_chaos.rl',
+    'lucid_chaos.rl.chaos_macro_env',
+    'lucid_chaos.rl.macro_advisor',
     'lucid_chaos.router',
     'lucid_chaos.router.router',
     'lucid_chaos.router.scene_types',
@@ -62,7 +75,7 @@ a = Analysis(
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],
-    excludes=['tkinter', 'matplotlib', 'scipy', 'torch'],
+    excludes=['matplotlib', 'scipy', 'torch'],
     noarchive=False,
 )
 pyz = PYZ(a.pure)

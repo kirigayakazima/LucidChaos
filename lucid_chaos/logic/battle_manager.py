@@ -61,6 +61,7 @@ class BattleManager:
         `自我意識點數不足。` 的选择界面（ENTER 使用卡牌 / ESC 取消選擇）-> 脚本卡死。
         所以**出牌前先看 EP**，买不起就不按。
         """
+        ep_label_pos = None
         for t in (targets or []):
             text = (getattr(t, "text", "") or "").upper().replace(" ", "")
             if "EP" not in text:
@@ -71,32 +72,51 @@ class BattleManager:
                     return int(m.group(1))
                 except Exception:  # noqa: BLE001
                     continue
-            # 形如 `EP3`（已经去掉空格）或独立数字块紧邻 EP 的情况
             m2 = re.search(r'EP(\d{1,2})$', text)
             if m2:
                 return int(m2.group(1))
+            if text == "EP":
+                ep_label_pos = getattr(t, "center_rel", None)
+        # 真机里 `EP` 和下方数字（如 `4`）常分属两个独立 OCR 框（左侧竖排 rx < 0.055）
+        if ep_label_pos is not None:
+            ex, ey = ep_label_pos
+            best = None
+            for t in (targets or []):
+                tx, ty = getattr(t, "center_rel", (None, None))
+                txt = (getattr(t, "text", "") or "").strip()
+                if tx is None or abs(tx - ex) > 0.04 or not (0.0 <= (ty - ey) <= 0.075):
+                    continue
+                if re.fullmatch(r'\d{1,2}', txt):
+                    dist = abs(tx - ex) + abs(ty - ey)
+                    if best is None or dist < best[0]:
+                        best = (dist, int(txt))
+            if best is not None:
+                return best[1]
         return None
 
     @classmethod
     def parse_skill_costs(cls, targets) -> dict:
         """
-        读左侧 F1/F2/F3 的费用（截图里每个 F 键旁边有一个数字，例如 4/4/5）。
-        读不到就返回空 dict，调用方用 SKILL_MIN_EP 当保守门槛。
+        读左侧 F1/F2/F3 技能头像左上角点数（例如 6/5/2，位于 rx 0.048~0.095，按 y 区间精确映射到 1/2/3 号位）。
+        排除最左侧 rx < 0.048 的 EP 当前值数字，避免把当前 EP 误当成 1 号位技能费用。
         """
         costs = {}
         for t in (targets or []):
             rx, ry = getattr(t, "center_rel", (None, None))
             text = (getattr(t, "text", "") or "").strip()
-            if rx is None or rx > 0.10 or not (0.60 <= ry <= 0.96):
+            if rx is None or not (0.048 <= rx <= 0.105) or not (0.64 <= ry <= 0.96):
                 continue
             m = re.fullmatch(r'(\d)', text)
-            if m:
-                # 左侧竖排从上到下：F1/F2/F3 -> 用 y 排序映射
-                costs.setdefault("list", []).append((ry, int(m.group(1))))
-        if costs.get("list"):
-            ordered = [c for _, c in sorted(costs["list"])]
-            return {i + 1: c for i, c in enumerate(ordered[:3])}
-        return {}
+            if not m:
+                continue
+            val = int(m.group(1))
+            if 0.64 <= ry < 0.75:
+                costs[1] = val
+            elif 0.75 <= ry < 0.845:
+                costs[2] = val
+            elif 0.845 <= ry <= 0.96:
+                costs[3] = val
+        return costs
 
     def detect_zero_cost_cards(self, img_bgr: np.ndarray, card_positions: list) -> list:
         """
@@ -387,6 +407,11 @@ class BattleManager:
                     f"卡牌 #{god_slot} 带有金色专属包边 (得分={god_det['gold']:.0f}) -> "
                     f"最高优先级选定第 {god_slot} 张神闪卡牌 (键盘 {god_slot} 号键)..."
                 )
+                try:
+                    from ..core.sample_logger import SAMPLE_LOGGER
+                    SAMPLE_LOGGER.log("epiphany_pick", slot=god_slot, god_flash=True, score=round(float(god_det.get("gold", 0)), 1))
+                except Exception:  # noqa: BLE001
+                    pass
             elif state is not None:
                 cfg = getattr(self.ctx, "config", None) or {}
                 from .target_manager import TargetManager, resolve_build_preferences
@@ -405,6 +430,11 @@ class BattleManager:
                         logger.info(
                             f"【灵光一闪·智能配卡】第 {slot_num} 张卡命中配队构建词条 {best_hits} (得分={best_score}) -> 优先选定第 {slot_num} 号位！"
                         )
+                        try:
+                            from ..core.sample_logger import SAMPLE_LOGGER
+                            SAMPLE_LOGGER.log("epiphany_pick", slot=slot_num, god_flash=False, score=best_score, hits=best_hits)
+                        except Exception:  # noqa: BLE001
+                            pass
 
         if stuck > 0:
             logger.warning(
@@ -483,8 +513,15 @@ class BattleManager:
     def is_card_discover_screen(cls, raw_img: Optional[np.ndarray] = None, state: Optional[GameState] = None) -> bool:
         """Check if in-combat card discovery / generation or hand-row discard selection modal is visible."""
         text_corpus = " ".join(state.raw_texts) if state else ""
-        if any(w in text_corpus for w in ["卡牌獎勵", "卡牌奖励", "卡牌奖", "140pt", "無法獲得", "無法得",
-                                         "取消選擇", "取消選", "取消撑", "取消选择", "使用卡牌"]):
+        if any(w in text_corpus for w in ["卡牌獎勵", "卡牌奖励", "卡牌奖", "140pt", "無法獲得", "無法得"]):
+            return False
+        # 注意：手牌丢弃/选择弹窗（「選擇1張想要丟棄的卡牌 / 0/1 / 隱藏」）左侧同样可能带「ESC 取消選擇 / ENTER 使用卡牌」，
+        # 绝不能因此一刀切 veto！仅在不含丢弃/选择提示时才因「取消選擇/使用卡牌」排除。
+        has_explicit_select_prompt = any(w in text_corpus for w in [
+            "想要丟", "想要丢", "丟棄", "丢弃", "丟葉", "丢葉", "欲產生", "欲产生", "欲生成", "欲保留", "欲檢索", "欲检索",
+            "0/1", "0 / 1", "0/2", "0 / 2", "0/3", "0 / 3",
+        ])
+        if not has_explicit_select_prompt and any(w in text_corpus for w in ["取消選擇", "取消選", "取消撑", "取消选择", "使用卡牌"]):
             return False
         targets = getattr(state, "targets", None) or []
         has_hide_btn = any(
@@ -671,8 +708,25 @@ class BattleManager:
         # 0e. Recover if a previous action left an ENTER / ESC cancel confirmation modal open
         # -------------------------------------------------------------
         if "ESC" in text_corpus and any(w in text_corpus for w in ("取消選擇", "取消選", "取消撑", "取消选择")):
-            logger.warning("【战斗自救】检测到未取消的选牌/确认提示（ESC 取消選擇）-> 按 ESC 退出")
-            self.ctx.input.tap_action("cancel", delay_after=0.6, label="【战斗自救】取消選擇(ESC)")
+            # 若同时显示「ENTER 使用卡牌」，说明大招/卡牌已选中目标就绪！先按 ENTER 释放，避免把 900% 大招直接取消掉！
+            has_use_card = any(w in text_corpus for w in ("使用卡牌", "使用卡"))
+            if has_use_card and not getattr(self, "_just_tried_use_card", False):
+                self._just_tried_use_card = True
+                logger.info("【战斗自救】检测到「ENTER 使用卡牌」已就绪（大招/卡牌已锁定目标）-> 按 ENTER 立即释放！")
+                self.ctx.input.tap_action("confirm", delay_after=0.9, label="【战斗】ENTER释放已选大招/卡牌")
+                return True
+            self._just_tried_use_card = False
+            logger.warning("【战斗自救】检测到未取消的选牌/大招预览（ESC 取消選擇，可能 EP 不足）-> 仅点击【× 取消】退出（不补 ESC 防误开關卡資訊）")
+            self.ctx.input.click_rel(0.105, 0.705, delay_after=0.45, label="【战斗自救】点击×取消")
+            return True
+        self._just_tried_use_card = False
+
+        # -------------------------------------------------------------
+        # 0f. Recover if Enemy/Unit Info Panel is open on left half (blocks 1..9 card play & E!)
+        # -------------------------------------------------------------
+        if any(w in text_corpus for w in ("剩餘行動", "剩余行动", "此怪物受擊", "此怪物受击", "所受傷害量", "所受伤害量", "傷害量增加", "伤害量增加", "審判的試煉", "审判的试炼")) and not any(w in text_corpus for w in ("配置隊伍", "配置队伍")):
+            logger.warning("【战斗自救】检测到左侧「敌人详情面板」展开（会拦截 1~9 出牌与 E 结束回合）-> 点击空白区关闭...")
+            self.ctx.input.click_rel(0.58, 0.16, delay_after=0.4, label="【战斗自救】点击空白关闭敌人详情")
             return True
 
         # -------------------------------------------------------------
@@ -796,7 +850,12 @@ class BattleManager:
                 lit_heroes.append((slot_num, cx_rel, cy_rel))
 
         if lit_heroes:
-            for offset in range(3):
+            # 按已知费用从低到高排序（优先放 2~3 费小大招，避免先撞 6 费大招浪费时间）
+            ordered_slots = sorted(
+                range(3),
+                key=lambda off: (skill_costs.get((self.hero_rot_idx + off) % 3 + 1, self.SKILL_MIN_EP), off),
+            )
+            for offset in ordered_slots:
                 cand_slot = (self.hero_rot_idx + offset) % 3 + 1
                 match = next((m for m in lit_heroes if m[0] == cand_slot), None)
                 if match:
@@ -810,6 +869,17 @@ class BattleManager:
                                 f"需 {need} 点，剩余 EP={ep_budget}，按 1->2->3 轮转）...")
                     if not self.ctx.input.tap_hero_skill(slot_num, delay_after=0.45):
                         self.ctx.input.click_rel(cx_rel, cy_rel, delay_after=0.4)
+                    # 单体自我意识技能（如白夜明滅）按 F1/F2/F3 后会进入目标锁定态（ENTER 使用卡牌 / ESC 取消選擇），
+                    # 先按 ENTER 尝试释放；若 EP 不足导致释放失败，必须立刻点【× 取消】退出锁定态，
+                    # 否则大招预览框会一直卡住，导致本回合所有 1~10 手牌与 E 结束回合全部失效！
+                    self.ctx.input.tap_action("confirm", delay_after=0.6, label=f"【战斗技能】ENTER确认释放F{slot_num}")
+                    post_skill_img = self.ctx.capture.capture()
+                    if post_skill_img is not None:
+                        left_crop = post_skill_img[int(0.18 * h):int(0.76 * h), int(0.02 * w):int(0.18 * w)]
+                        left_txts = " ".join(t.text for t in self.ctx.vision.locate_all_texts(left_crop, min_score=0.4))
+                        if any(k in left_txts for k in ("取消選擇", "取消选择", "取消", "使用卡牌")):
+                            logger.warning(f"【战斗技能】F{slot_num} 释放未生效（EP 不足或目标无效）-> 仅点【× 取消】退回出牌态（不补 ESC）！")
+                            self.ctx.input.click_rel(0.105, 0.705, delay_after=0.45, label="【战斗技能】EP不足点×取消")
                     ep_budget = max(0, ep_budget - need)
                     self.hero_rot_idx = slot_num % 3
                     break
@@ -866,13 +936,14 @@ class BattleManager:
             # ⚠️ 卡牌费用数字是装饰字体，OCR（含放大后单独 OCR）实测**读不出来**，
             #    所以这里只有"**0 费**"能可靠识别 —— 见 detect_zero_cost_cards()（模板匹配）。
             #    其余费用按默认 1 点估算，靠 EP 预算兜住"买不起就别按"。
-            if any(k in text for k in ['攻擊', '攻击', '攻擎', '攻整', '子彈', '子弹', '破碎', '閃光', '闪光']):
+            if any(k in text for k in ['攻擊', '攻击', '攻擎', '攻整', '子彈', '子弹', '破碎', '閃光', '闪光',
+                                       '承諾', '承诺', '片鱗', '片鳞', '爆破', '明滅', '明灭', '循環之刃', '循环之刃']):
                 closest['type'] = 'ATTACK'
-                closest['priority'] = 100
+                closest['priority'] = 130
                 closest['title'] = text
-            elif any(k in text for k in ['强化', '強化', '回聲', '回声', '成對', '成对']):
-                closest['type'] = 'ENHANCE'          # 默认不参与出牌；allow_enhance=True 时按优先级 40 打出
-                closest['priority'] = 40 if allow_enhance else 10
+            elif any(k in text for k in ['强化', '強化', '回聲', '回声', '成對', '成对', '火焰之觸', '共鳴的火花', '凱爾肯']):
+                closest['type'] = 'ENHANCE'          # 默认不参与出牌；allow_enhance=True 时优先打出叠永久 buff
+                closest['priority'] = 115 if allow_enhance else 10
                 closest['title'] = text
             elif any(k in text for k in ['技能', '命運', '命运', '鬥志', '斗志', '永凍', '永冻', '凝聚']):
                 closest['type'] = 'SKILL'
@@ -885,20 +956,33 @@ class BattleManager:
             c = next((x for x in card_positions if x['index'] == i), None)
             if c is not None:
                 c['cost'] = 0
-                c['priority'] = 200
+                c['priority'] = 250 if c['type'] == 'ENHANCE' else 240
                 logger.info(f"【自动出牌】#{i} 识别为 **0 费** -> 排到最前面优先使用")
+
+        # 战术序列优化器 (<1ms)：按 米卡(水之根源/水波/低血海浪) -> 羅斯薇瑟(循環之刃/劍之共鳴/光之劍路清手/明滅劍核爆) 排序
+        try:
+            from .combat_planner import optimize_hand_order, parse_team_hp_ratio
+            hp_ratio = parse_team_hp_ratio(getattr(state, "targets", None))
+            card_positions, tac_notes = optimize_hand_order(
+                card_positions, hand_ocr, w, hp_ratio=hp_ratio, allow_enhance=allow_enhance
+            )
+            if tac_notes:
+                hp_str = f"{int(hp_ratio * 100)}%" if hp_ratio is not None else "未知"
+                logger.info(f"【战术序列优化】HP={hp_str} | 命中连携: {', '.join(tac_notes)}")
+        except Exception as e:  # noqa: BLE001
+            logger.debug(f"【战术序列优化】跳过（忽略）: {e}")
 
         sorted_cards = sorted(card_positions, key=lambda c: c['priority'], reverse=True)
         play_queue = []
         for c in sorted_cards:
             # 主人 2026/10/6 的出牌规则：
-            #   ① **0 费牌优先**（最重要）② 然后 1 费攻击/技能 ③ 没有 1 费再找 2 费
-            #   ④ 默认不打强化牌；若 allow_enhance=True（如体验/活动特殊机制），允许打出强化牌
-            if c['type'] == 'ENHANCE' and not allow_enhance:
+            #   ① **0 费牌优先**（含 0 费核心强化，最重要）② 然后 1 费攻击/技能 ③ 没有 1 费再找 2 费
+            #   ④ 默认不打非 0 费强化牌；若 allow_enhance=True（如剧情试玩/Boss机制），允许打出强化牌
+            if c['type'] == 'ENHANCE' and not allow_enhance and c.get('cost') != 0:
                 logger.info(f"【自动出牌】#{c['index']} 是强化牌 -> 按规则**跳过**（不打强化）")
                 continue
-            # 类型优先级：攻击 > 技能 (> 强化 when allow_enhance)
-            allowed_types = ('ATTACK', 'SKILL', 'ENHANCE') if allow_enhance else ('ATTACK', 'SKILL')
+            # 类型优先级：攻击 > 技能 (> 强化 when allow_enhance or 0-cost)
+            allowed_types = ('ATTACK', 'SKILL', 'ENHANCE') if (allow_enhance or c.get('cost') == 0) else ('ATTACK', 'SKILL')
             if c['type'] not in allowed_types:
                 continue
             # 行动值预算：读不到（装饰字体 OCR 认不出）时按 99 放行，靠下面的"试探 + ESC 收手"兜住
@@ -924,17 +1008,17 @@ class BattleManager:
         #    这样"能打的牌一定都打完"（修掉之前"牌没打完就退出"的 bug）。
         # -------------------------------------------------------------
         played = 0
-        for c in play_queue:
-            c_desc = f"#{c['index']} [{c['type']}:{c['title'] or '手牌'}] (费用={c['cost']})"
-            logger.info(f"【自动出牌】按编号打出 {c_desc}（键盘 {c['index']} 号键，按两下）...")
-            self.ctx.input.tap_card(c['index'], delay_after=(0.45 if hand_known else 0.3),
-                                    label=f"【战斗】出牌 {c_desc} (键 {c['index']})")
+        cur_hand_count = hand_count if hand_known else None
+        for q_i, c in enumerate(play_queue):
+            play_idx = max(1, min(self.MAX_HAND, int(c['index'])))
+            c_desc = f"#{play_idx} [{c['type']}:{c['title'] or '手牌'}] (费用={c['cost']})"
+            logger.info(f"【自动出牌】按编号打出 {c_desc}（键盘 {play_idx} 号键，按两下）...")
+            self.ctx.input.tap_card(play_idx, delay_after=(0.45 if hand_known else 0.3),
+                                    label=f"【战斗】出牌 {c_desc} (键 {play_idx})")
             played += 1
             time.sleep(0.3)
 
-            # 试探复查：点数不足 -> ESC 收手
-            # 性能：只 OCR "错误提示所在的那一小块"（画面上方居中 y 0.14~0.32），
-            # 全屏 OCR 要 1.4s/张，小区域 ~0.2s，10 张牌省下十几秒。
+            # 试探复查：点数不足 -> ESC 收手；同时读取底部 NN/10 动态修正右侧手牌左移错位！
             if not card_budget_known:
                 probe = self.ctx.capture.capture() if getattr(self.ctx, "capture", None) else None
                 if probe is not None and getattr(probe, "size", 0):
@@ -950,6 +1034,32 @@ class BattleManager:
                                        f"按 ESC 取消，本轮不再出牌（已出 {played - 1} 张）")
                         self.ctx.input.tap_action("cancel", delay_after=0.8, label="【战斗】取消選擇(ESC)")
                         break
+                    # 若刚打出的牌触发了「選擇1張想要丟棄的卡牌 / 欲產生 / 0/1 / 隱藏」弹窗 -> 立即交还外层处理，绝不按 E 浪费剩余回合！
+                    if any(w in pc for w in ("想要丟", "想要丢", "丟棄", "丢弃", "欲產生", "欲产生", "欲生成", "欲檢索", "欲检索", "0/1", "0/2", "0/3", "隱藏", "隐藏")):
+                        logger.info("【自动出牌】检测到出牌触发了选牌/丢牌弹窗 -> 暂停本轮出牌交由选牌处理器完成（绝不误按 E 结束回合）！")
+                        return True
+                    # 动态手牌左移补偿：若牌成功离手（NN/10 减少），把队列里位于当前牌右侧的编号同步左移！
+                    if cur_hand_count is not None:
+                        try:
+                            cnt_crop = probe[int(0.87 * ph):int(0.96 * ph), int(0.42 * pw):int(0.58 * pw)]
+                            cnt_txts = self.ctx.vision.locate_all_texts(cnt_crop, min_score=0.4)
+                            new_cnt = None
+                            for ct in cnt_txts:
+                                mc = re.search(r'(\d{1,2})\s*/\s*(\d{1,2})', ct.text or "")
+                                if mc and int(mc.group(2)) <= 12:
+                                    new_cnt = int(mc.group(1))
+                                    break
+                            if new_cnt is not None and new_cnt < cur_hand_count:
+                                shift = cur_hand_count - new_cnt
+                                cur_hand_count = new_cnt
+                                for rem in play_queue[q_i + 1:]:
+                                    if rem['index'] > play_idx:
+                                        rem['index'] = max(1, rem['index'] - shift)
+                                if new_cnt == 0:
+                                    logger.info("【自动出牌】手牌已全部打空 (0/10)，提前结束本轮出牌！")
+                                    break
+                        except Exception:  # noqa: BLE001
+                            pass
 
         # -------------------------------------------------------------
         # 5. 结束回合（键盘 E）

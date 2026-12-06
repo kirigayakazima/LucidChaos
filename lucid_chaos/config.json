@@ -1,5 +1,10 @@
 {
   "mode": "galaxy_disaster",
+  "run_control": {
+    "run_mode": "single",
+    "max_runs": 20,
+    "_note": "run_mode: 'single'=非循环模式(打完1局自动退出), 'loop'=循环模式(达到 max_runs 局上限后退出，0=不限)"
+  },
   "overlay": {
     "enabled": true
   },
@@ -18,8 +23,8 @@
     "do_outing": true,
     "do_stamina": true,
     "do_claim_rewards": true,
-    "sim_category": "memory",
-    "sim_stage": "光輝與雪花",
+    "sim_category": "potential",
+    "sim_stage": "正義",
     "auto_refill_stamina": false,
     "allow_crystal_refill": false,
     "allowed_refill_slots": [
@@ -82,6 +87,12 @@
     "preset": "rossweisse_flash",
     "team": ["羅斯薇瑟", "米卡", "奧爾萊亞"],
     "epiphany_keywords": {
+      "水之根源": 55,
+      "水波": 30,
+      "泛濫": 28,
+      "海浪的庇佑": 22,
+      "漩渦": 20,
+      "作戰分析": 20,
       "閃擊": 40,
       "閃撃": 40,
       "闪击": 40,
@@ -112,9 +123,9 @@
       "爆擊": 20,
       "抽取": 18,
       "抽牌": 18,
-      "治癒": 12,
-      "護盾": 12,
-      "光輝殘片": -20
+      "治癒": 16,
+      "護盾": 15,
+      "丟棄": 28
     },
     "equipment_keywords": {
       "章魚": 65,
@@ -141,9 +152,14 @@
       "抽取": 20,
       "抽牌": 20,
       "士氣": 20,
-      "護盾": 15,
-      "治癒": 15,
-      "光輝殘片": -25
+      "護盾": 16,
+      "治癒": 16,
+      "光輝殘片": 48,
+      "符文圖樣之錘": 55,
+      "混沌觸手": 60,
+      "結束攻擊": 38,
+      "王冠": 45,
+      "超負荷": 45
     }
   },
   "path_planning": {
@@ -174,7 +190,7 @@
   "system": {
     "background_mode": true,
     "ocr_confidence": 0.85,
-    "action_delay_multiplier": 1.0,
+    "action_delay_multiplier": 0.6,
     "watchdog_timeout_seconds": 45
   },
   "logging": {
@@ -200,7 +216,7 @@
       "warn": 4,
       "esc": 6,
       "close": 9,
-      "stop": 14,
+      "stop": 10,
       "repeat_action_limit": 3,
       "_note": "warn=报警并清判定粘连; esc=按ESC; close=ESC+点关闭区域; stop=安全停止(0=不停止)"
     }

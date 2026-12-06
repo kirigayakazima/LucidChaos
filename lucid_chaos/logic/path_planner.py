@@ -427,6 +427,15 @@ class PathPlanner:
                     matched_banner = b
                     break
 
+            # 当小地图模板漏识别(n1==EMPTY)时，用 3D 悬旗类型回填 n1 以激活启发式与 RL 选路
+            if n1 == 'EMPTY' and matched_banner is not None:
+                _bmap = {'SWORD': 'BATTLE', 'FIRE': 'CAMP', 'QUESTION': 'UNKNOWN', 'ELITE': 'ELITE'}
+                _bn = _bmap.get(matched_banner.get('type', ''), 'EMPTY')
+                if _bn != 'EMPTY':
+                    n1 = _bn
+                    s1 = active_scores.get(n1, -1000.0)
+                    total = s1 + 0.7 * s2 + 0.5 * s3
+
             # Coordinate Expansion between Left Anchor (Arrow) and Right Anchor (Banner)
             if matched_banner:
                 tile_cx = int((arr['cx'] + matched_banner['cx']) / 2)
@@ -471,6 +480,37 @@ class PathPlanner:
                 'bbox': tile_bbox,
                 'click_point': (tile_cx, tile_cy)
             })
+
+        # AlphaChaos PPO 宏决策选路融合 (<0.3ms)：在存在 >=2 条非禁忌真实分支时注入 RL 胜率偏好
+        real_lane_nodes = {
+            b['row']: b['nodes'][0]
+            for b in results
+            if not b.get('is_forbidden') and b.get('nodes') and b['nodes'][0] != 'EMPTY'
+        }
+        if len(real_lane_nodes) >= 2:
+            try:
+                from ..rl.macro_advisor import RL_MACRO_ADVISOR
+                from ..core.sample_logger import SAMPLE_LOGGER
+                hp_est = self._estimate_team_hp_ratio(img_bgr)
+                rl_map = RL_MACRO_ADVISOR.advise_map_lane(real_lane_nodes, hp_ratio=hp_est)
+                if rl_map is not None:
+                    best_rl_row, lane_probs, rl_val, rl_reason = rl_map
+                    for b in results:
+                        p = lane_probs.get(b['row'], 0.0)
+                        b['rl_prob'] = round(p, 3)
+                        if not b.get('is_forbidden'):
+                            b['total_score'] += 85.0 * p
+                    logger.info(f"【肉鸽选路·RL】{rl_reason}")
+                    SAMPLE_LOGGER.log(
+                        "rl_route_decision",
+                        lanes=real_lane_nodes,
+                        rl_best_row=best_rl_row,
+                        lane_probs={str(k): round(v, 3) for k, v in lane_probs.items()},
+                        value_est=round(rl_val, 3),
+                        hp_ratio=round(hp_est, 2) if hp_est is not None else None,
+                    )
+            except Exception:  # noqa: BLE001
+                pass
 
         # Sort descending by total_score
         results.sort(key=lambda x: x['total_score'], reverse=True)

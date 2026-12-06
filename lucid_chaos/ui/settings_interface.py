@@ -113,6 +113,42 @@ class SettingsInterface(ScrollArea):
         card_mode.hBoxLayout.addSpacing(16)
         group_mode.addSettingCard(card_mode)
 
+        # 肉鸽局数控制（单局 / 循环上限）
+        self._run_ctrl_options = [
+            (("single", 1), "非循环模式 · 单局打完自动停止"),
+            (("loop", 5), "循环模式 · 最多 5 局"),
+            (("loop", 10), "循环模式 · 最多 10 局"),
+            (("loop", 20), "循环模式 · 最多 20 局（推荐）"),
+            (("loop", 50), "循环模式 · 最多 50 局"),
+            (("loop", 0), "循环模式 · 无限循环"),
+        ]
+        card_run_ctrl = SettingCard(
+            FIF.SYNC, "肉鸽局数模式", "控制银河系灾害 / 零号系统 / 迷宫是单局打完退出，还是循环刷取至上限", group_mode
+        )
+        self.combo_run_ctrl = ComboBox(card_run_ctrl)
+        self.combo_run_ctrl.addItems([label for _, label in self._run_ctrl_options])
+        rc_cfg = self.config_data.get("run_control", {}) or {}
+        cur_rm = str(rc_cfg.get("run_mode", "single")).lower()
+        cur_mr = int(rc_cfg.get("max_runs", 20) or 0)
+        cur_rc_idx = 0 if cur_rm == "single" else next(
+            (i for i, ((rm, mr), _) in enumerate(self._run_ctrl_options) if rm == "loop" and mr == cur_mr),
+            3,
+        )
+        self.combo_run_ctrl.setCurrentIndex(cur_rc_idx)
+
+        def _on_run_ctrl_changed(idx: int):
+            rm, mr = self._run_ctrl_options[idx][0]
+            rc = self.config_data.setdefault("run_control", {})
+            rc["run_mode"] = rm
+            if rm == "loop":
+                rc["max_runs"] = mr
+            self._save_config(show_toast=False)
+
+        self.combo_run_ctrl.currentIndexChanged.connect(_on_run_ctrl_changed)
+        card_run_ctrl.hBoxLayout.addWidget(self.combo_run_ctrl, 0)
+        card_run_ctrl.hBoxLayout.addSpacing(16)
+        group_mode.addSettingCard(card_run_ctrl)
+
         # 全局悬浮蒙版
         card_overlay = SettingCard(FIF.VIEW, "目标聚焦悬浮蒙版", "在游戏窗口上方实时绘制青色箭头与目标绿色锚框（开发调试建议开启）", group_mode)
         self.switch_overlay = SwitchButton(card_overlay)

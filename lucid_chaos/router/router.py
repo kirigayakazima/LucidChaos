@@ -189,11 +189,193 @@ class SceneRouter:
             self.ctx.input.tap_action("cancel", delay_after=1.0, label="【账号资讯】ESC返回")
             return True
 
-        # 卡厄思資訊详情浮层（含 存檔資料儲存上限 / 撤退 / End）：绝不点撤退，立即按 ESC 关闭返回地图
-        if any(w in text_corpus for w in ["卡厄思資訊", "卡厄思资讯", "卡厄思餐", "存檔資料儲存上限", "存檔餐料储存上限", "存档资料储存上限"]) and "撤退" in text_corpus:
-            logger.info("【卡厄思資訊】检测到误触打开的卡厄思资讯浮层 -> 按 ESC 关闭返回地图（严禁点撤退）...")
+        # 大厅误触「設定首頁背景 / 插圖模式 / 插圖配置 / 點唱機」弹窗 -> 按 ESC 退回主界面大厅
+        if any(w in text_corpus for w in ["設定首頁背景", "设定首页背景", "設定首真背景", "插圖配置", "插图配置", "點唱機", "点唱机"]):
+            logger.info("【首页背景设置】检测到误触打开的大厅背景/点唱机界面 -> 按 ESC 返回主界面大厅...")
+            self._record(state, "safety:lobby_bg_exit")
+            self.ctx.input.tap_action("cancel", delay_after=1.0, label="【首页背景】ESC返回大厅")
+            return True
+
+        # 大厅右侧快捷菜单抽屉（F1 活動 / F2 阿爾基亞農補給 / F4 優尼格拉姆 / F6 保管箱 / ESC）-> 按 ESC 收起
+        if any(w in text_corpus for w in ["阿爾基亞農補給", "阿尔基亚农补给", "優尼格拉姆", "优尼格拉姆", "保管箱"]) and any(
+            w in text_corpus for w in ["方舟都市", "活動", "活动", "日常任務", "日常任务", "ESC"]
+        ):
+            logger.info("【大厅侧边菜单】检测到主界面右侧菜单抽屉被展开 -> 按 ESC 收起菜单返回大厅...")
+            self._record(state, "safety:lobby_drawer_close")
+            self.ctx.input.tap_action("cancel", delay_after=0.9, label="【大厅菜单】ESC收起")
+            return True
+
+        # 卡厄思資訊 / 關卡資訊 / 撤退二次确认浮层（含 撤退 / 確定要撤退嗎？ / 撤退後無法繼續）：绝不点撤退或確認，立即点取消/ESC 关闭返回局内
+        is_retreat_confirm = any(w in text_corpus for w in [
+            "確定要撤退", "确定要撤退", "定要撤退", "撤退後無法", "撤退后无法", "撤退俊无法", "無法繼續進行之前", "无法继续进行之前"
+        ])
+        is_stage_or_chaos_info = (
+            "撤退" in text_corpus
+            and any(w in text_corpus for w in [
+                "卡厄思資訊", "卡厄思资讯", "卡厄思餐", "存檔資料儲存上限", "存檔餐料储存上限", "存档资料储存上限",
+                "關卡資訊", "关卡资讯", "關卡餐讯", "關卡餐訊", "关卡餐讯", "帶回船艦", "带回船舰", "带回船", "End"
+            ])
+        )
+        if is_retreat_confirm or is_stage_or_chaos_info:
+            logger.warning("【安全拦截】检测到误触打开的「關卡/卡厄思資訊」或「確定要撤退嗎？」浮层 -> 绝不撤退，立即取消/ESC返回局内...")
             self._record(state, "safety:chaos_info_close")
-            self.ctx.input.tap_action("cancel", delay_after=1.0, label="【卡厄思資訊】ESC关闭")
+            if is_retreat_confirm or "取消" in text_corpus:
+                self.ctx.input.click_area_rel(0.24, 0.59, 0.44, 0.65, delay_after=0.5, label="【撤退拦截】点击取消")
+            self.ctx.input.tap_action("cancel", delay_after=0.8, label="【關卡/卡厄思資訊】ESC关闭")
+            return True
+
+        # 誓約將全數刻印界面（2張誓約卡 + 下方 重新探索 1/1 + 右下角 ENTER 確認）：无需选卡，直接按 ENTER / 点确认刻印！
+        if any(w in text_corpus for w in ["誓約將全數刻印", "誓约将全数刻印", "全數刻印", "全数刻印"]) or (
+            any(w in text_corpus for w in ["重新探索", "重新探素"]) and "1/1" in text_corpus
+        ):
+            logger.info("【誓约刻印】检测到「2種誓約將全數刻印」界面 -> 直接点击右下角橙色【確認】(0.890, 0.880) + ENTER...")
+            self._record(state, "safety:oath_inscribe_confirm")
+            self.ctx.input.click_rel(0.890, 0.880, delay_after=1.0, label="【誓约刻印】点击確認")
+            self.ctx.input.tap_action("confirm", delay_after=1.2, label="【誓约刻印】ENTER确认")
+            return True
+
+        # 主线/活动故事跳过确认弹窗（「確定要跳過當前對話嗎？」+ CTRL 下次登入前不再顯示 + ENTER 確認）
+        if any(w in text_corpus for w in ["跳過當前", "跳过当前", "跳過当前", "跳過這個故事", "跳过这个故事", "確定要跳過", "确定要跳過", "确定要跳过"]):
+            logger.info("【剧情跳过】全局捕获「確定要跳過當前對話嗎？」弹窗 -> CTRL 勾选不再提示 + ENTER 确认跳过！")
+            self._record(state, "safety:story_skip_confirm")
+            if any(w in text_corpus for w in ["下次登入前", "不再顯示", "不再显示", "不再示"]):
+                self.ctx.input.tap_action("toggle_speed", delay_after=0.25, label="【剧情跳过】CTRL勾选不再提示")
+            self.ctx.input.tap_action("confirm", delay_after=1.0, label="【剧情跳过】ENTER确认跳过")
+            return True
+
+        # 故事/体验关卡开局「角色指南 / 戰鬥員說明」全屏弹窗（如 達莉亞 疊加上限增加 + 右上角 [X]）-> 立即点击 [X] 关闭
+        if self.story_pusher and self.story_pusher.battle_mgr.is_trial_guide_modal(raw_img, state):
+            logger.info("【角色指南】全局捕获故事/体验关角色介绍弹窗 -> 点击右上角 [X] 关闭...")
+            self._record(state, "safety:trial_guide_close")
+            self.story_pusher.battle_mgr.close_trial_guide_modal(raw_img)
+            return True
+
+        # 主线/活动故事模式：右上角出现 CTRL（非战斗、非选关）且处于剧情/居中选项画面 -> 直接处理，绝不掉进未知巡航！
+        if self.config.get("mode") == "main_story" and bool((self.config.get("main_story", {}) or {}).get("auto_skip_dialog", True)):
+            has_top_ctrl = any(
+                "CTRL" in (getattr(t, "text", "") or "").upper()
+                and getattr(t, "center_rel", (0, 1))[0] >= 0.75
+                and getattr(t, "center_rel", (0, 1))[1] <= 0.18
+                for t in (ocr_targets or [])
+            )
+            not_battle_or_map = (
+                getattr(getattr(state, "screen", None), "name", "") != "BATTLE"
+                and not any(
+                    k in text_corpus for k in (
+                        "EP", "/10", "回合", "進入", "进入", "配置隊伍", "配置队伍", "故事", "進度",
+                        "強化", "强化", "攻擊", "攻击", "攻擎", "護盾", "护盾", "弱點", "弱点", "剩餘行動", "剩余行动",
+                    )
+                )
+            )
+            if has_top_ctrl and not_battle_or_map:
+                # 若场景中出现故事调查点（[F1 🔍] / [F2 🔍] / [F3 🔍]，位于场景中部 ry 0.25~0.78），点击并按对应 F1/F2/F3 调查！
+                investigate_target = next(
+                    (
+                        t for t in (ocr_targets or [])
+                        if (getattr(t, "text", "") or "").strip().upper() in ("F1", "F2", "F3")
+                        and 0.25 <= getattr(t, "center_rel", (0, 0))[1] <= 0.78
+                    ),
+                    None,
+                )
+                if investigate_target is not None:
+                    fk_name = (getattr(investigate_target, "text", "") or "").strip().upper()
+                    fk_vk = {"F1": 0x70, "F2": 0x71, "F3": 0x72}.get(fk_name, 0x70)
+                    ix, iy = getattr(investigate_target, "center_rel", (0.68, 0.50))
+                    logger.info(f"【剧情调查】捕获场景调查点 [{fk_name} 🔍] (坐标: {ix:.3f}, {iy:.3f}) -> 按 {fk_name} 并点击放大镜调查...")
+                    self._record(state, f"safety:story_investigate_{fk_name}")
+                    self.ctx.input.send_key(fk_vk, delay_after=0.35, label=f"【剧情调查】按{fk_name}")
+                    self.ctx.input.click_rel(ix, min(0.82, iy + 0.04), delay_after=0.8, label=f"【剧情调查】点击{fk_name}放大镜")
+                    return True
+                # 若画面中出现剧情选项（如「① 是，這樣就夠了。」或双分支「回到最初 / 為了你」），先点选项，同时尝试 Z 跳过
+                # 严禁匹配纯数字/血条护盾数字（如 6877 / 9819），必须包含至少 2 个中文/字母字符！
+                center_choice = next(
+                    (
+                        t for t in (ocr_targets or [])
+                        if 0.22 <= getattr(t, "center_rel", (0, 0))[1] <= 0.78
+                        and 0.12 <= getattr(t, "center_rel", (0, 0))[0] <= 0.88
+                        and sum(1 for ch in (getattr(t, "text", "") or "").strip() if '\u4e00' <= ch <= '\u9fff' or ch.isalpha()) >= 2
+                        and (getattr(t, "text", "") or "").strip().upper() not in ("CTRL", "SPACE", "AUTO", "SKIP", "ESC", "ENTER", "LOG")
+                    ),
+                    None,
+                )
+                if center_choice is not None:
+                    logger.info(f"【剧情选项】主线模式捕获居中选项 [{center_choice.text}] -> 点击选定并按 Z 尝试跳过...")
+                    self._record(state, "safety:story_center_choice")
+                    self.ctx.input.click_target(center_choice, delay_after=0.5, label="【剧情】点击居中选项")
+                    self.ctx.input.tap_action("skip_cutscene", delay_after=0.5, label="【剧情】Z尝试跳过")
+                    return True
+                has_z_badge = any(
+                    (getattr(t, "text", "") or "").strip() == "Z"
+                    and getattr(t, "center_rel", (0, 1))[0] >= 0.70
+                    and getattr(t, "center_rel", (0, 1))[1] <= 0.18
+                    for t in (ocr_targets or [])
+                )
+                if has_z_badge:
+                    logger.info("【剧情跳过】右上角直读 [▷| Z] 跳过键 -> 立即按 Z 跳过整段剧情...")
+                    self._record(state, "safety:story_z_skip")
+                    self.ctx.input.tap_action("skip_cutscene", delay_after=0.7, label="【剧情】Z一键跳过")
+                    return True
+                # 若全屏仅有右上角 CTRL/R/Q 图标（无任何对白文字），说明处于故事场景「放大镜调查点 [F1/F2/F3 🔍]」画面！
+                # OCR 常漏读小字 F1/F2，直接轮询发送 F1 / F2 / F3 触发调查推进剧情！
+                non_top_texts = [
+                    t for t in (ocr_targets or [])
+                    if getattr(t, "center_rel", (0, 0))[1] > 0.20
+                    and len((getattr(t, "text", "") or "").strip()) >= 2
+                ]
+                if not non_top_texts:
+                    fk_seq = [("F1", 0x70), ("F2", 0x71), ("F3", 0x72)]
+                    idx = getattr(self, "_story_fk_idx", 0) % len(fk_seq)
+                    self._story_fk_idx = idx + 1
+                    fk_name, fk_vk = fk_seq[idx]
+                    logger.info(f"【剧情调查】检测到无台词故事探索画面（仅有右上角 CTRL）-> 轮询按 {fk_name} 触发场景放大镜调查...")
+                    self._record(state, f"safety:story_field_{fk_name}")
+                    self.ctx.input.send_key(fk_vk, delay_after=1.0, label=f"【剧情调查】轮询按{fk_name}")
+                    return True
+
+        # 战后「觸發精神異常」界面（幹員們的精神嚴重崩潰 / 轉換為損傷資料 + 右下 治療中心 / 下一步）：
+        # 按主人规则：进入【治療中心】自动用「消除記憶」解除深层创伤，避免角色带崩溃状态卡住下一把
+        if any(w in text_corpus for w in ["觸發精神異常", "触发精神异常", "發精神常", "精神嚴重崩潰", "精神殿重崩溃", "損傷資料", "损傷餐料"]):
+            logger.info("【精神异常结算】检测到战后「觸發精神異常」界面 -> 点击绿色【治療中心】(0.675, 0.875) 自动消除记忆治疗...")
+            try:
+                from ..core.sample_logger import SAMPLE_LOGGER
+                SAMPLE_LOGGER.log("run_end", outcome="trauma")
+            except Exception:  # noqa: BLE001
+                pass
+            self._record(state, "safety:mental_trauma_therapy")
+            self.ctx.input.click_rel(0.675, 0.875, delay_after=2.0, label="【精神异常】进入治療中心")
+            return True
+
+        # 治療中心「消除記憶」二次确认弹窗 -> 点击右侧橙色【消除記憶】(0.645, 0.675)
+        if any(w in text_corpus for w in ["解除深層創傷", "解除深层创伤", "無法復原", "无法复原", "即將消滅", "即将消灭", "即將将消减"]) and any(w in text_corpus for w in ["消除記憶", "消除记忆"]):
+            logger.info("【治療中心】检测到「消除記憶」确认弹窗 -> 点击右侧橙色【消除記憶】(0.645, 0.675)...")
+            self._record(state, "safety:therapy_erase_confirm")
+            self.ctx.input.click_rel(0.645, 0.675, delay_after=2.2, label="【治療中心】确认消除記憶")
+            return True
+
+        # 治療中心治疗完成过场动画（「荷爾蒙數值正常化」）-> 点击画面跳过
+        if any(w in text_corpus for w in ["荷爾蒙數值", "荷尔蒙数值", "正常化確認", "正常化碓懿"]):
+            logger.info("【治療中心】推进消除记忆治疗动画...")
+            self._record(state, "safety:therapy_cutscene")
+            self.ctx.input.click_rel(0.50, 0.50, delay_after=1.4, label="【治療中心】跳过治疗动画")
+            return True
+
+        # 治療中心主界面：有崩溃角色则选中首位并点【消除記憶】，无崩溃角色则返回上一层
+        if "治療中心" in text_corpus and any(w in text_corpus for w in ["消除記憶", "消除记忆", "諮商", "商纪"]):
+            if any(w in text_corpus for w in ["無恢復中", "无恢復中", "无恢复中", "等待中"]):
+                logger.info("【治療中心】所有崩溃角色已治疗完毕（無恢復中的幹員）-> 点击左上角返回 (0.045, 0.093)...")
+                self._record(state, "safety:therapy_exit")
+                self.ctx.input.click_rel(0.045, 0.093, delay_after=1.5, label="【治療中心】返回")
+                return True
+            # 若底部【消除記憶】已显示费用（如 30,000，非 0），直接点击【消除記憶】；否则先点选首位患者卡片 (0.420, 0.370)
+            has_cost = bool(re.search(r"[1-9]\d*,?\d{3}", text_corpus))
+            if has_cost:
+                logger.info("【治療中心】已选中崩溃角色 -> 点击底部【消除記憶】(0.600, 0.875)...")
+                self._record(state, "safety:therapy_click_erase")
+                self.ctx.input.click_rel(0.600, 0.875, delay_after=1.5, label="【治療中心】点击消除記憶")
+            else:
+                logger.info("【治療中心】检测到崩溃角色 -> 点选首位患者卡片 (0.420, 0.370)...")
+                self._record(state, "safety:therapy_select_patient")
+                self.ctx.input.click_rel(0.420, 0.370, delay_after=1.2, label="【治療中心】选中首位角色")
             return True
 
         # -------------------------------------------------------------
@@ -253,20 +435,37 @@ class SceneRouter:
             cx, cy, sc = chests[target_idx]
             self._chest_click_count = click_cnt + 1
 
+            # 宝物库宝箱头顶带紫色 [F1 / F2 / F3] 交互图标：点箱体本身无效，必须优先按官方快捷键 F1/F2/F3！
+            fk_pool = [("F1", 0x70), ("F2", 0x71), ("F3", 0x72)]
+            ocr_fks = [fk for fk in fk_pool if fk[0] in text_corpus]
+            use_fks = ocr_fks if ocr_fks else fk_pool[:min(3, len(chests))]
+            has_vault_hint = bool(ocr_fks) or any(w in text_corpus for w in ("傳送門彼端", "传送门彼端", "堆滿寶物", "堆满宝物", "豪華空間", "豪华空间"))
+            if has_vault_hint or click_cnt < len(use_fks):
+                fk_name, fk_vk = use_fks[click_cnt % len(use_fks)]
+                logger.info(
+                    f"【宝物库】发现场景中存在 {len(chests)} 个未开启宝箱 (置信度={sc:.2f}) -> "
+                    f"优先按官方快捷键 {fk_name} 开启宝箱..."
+                )
+                self._record(state, f"safety:open_treasure_chest_{fk_name}")
+                self.ctx.input.send_key(fk_vk, delay_after=1.8, label=f"【宝物库】开启宝箱({fk_name})")
+                return True
+
+            # 兜底：若 F1/F2/F3 未生效，先点箱体上方交互气泡 (cy - 0.13)，再点箱体本身
+            click_y = max(0.32, cy - 0.13) if (click_cnt - len(use_fks)) % 2 == 0 else cy
             logger.info(f"【宝物库】发现场景中存在 {len(chests)} 个未开启宝箱 (置信度={sc:.2f}) -> "
-                        f"优先点击第 {target_idx + 1} 个宝箱 (坐标: {cx:.3f}, {cy:.3f}) 开启战利品...")
+                        f"兜底点击第 {target_idx + 1} 个宝箱 (坐标: {cx:.3f}, {click_y:.3f}) 开启战利品...")
             self._record(state, "safety:open_treasure_chest")
             if getattr(self.ctx, "overlay", None):
                 bw = int(120 * (raw_img.shape[0] / 576.0))
                 bh = int(70 * (raw_img.shape[0] / 576.0))
-                px, py = int(cx * raw_img.shape[1]), int(cy * raw_img.shape[0])
+                px, py = int(cx * raw_img.shape[1]), int(click_y * raw_img.shape[0])
                 self.ctx.overlay.show_boxes([{
                     'bbox': (px - bw // 2, py - bh // 2, bw, bh),
                     'label': f"【宝箱】开启宝箱 #{target_idx + 1}",
                     'click': (px, py),
                     'color': '#00FFFF'
                 }], duration=1.2)
-            self.ctx.input.click_rel(cx, cy, delay_after=1.8, label=f"【宝物库】开启宝箱 #{target_idx + 1}")
+            self.ctx.input.click_rel(cx, click_y, delay_after=1.8, label=f"【宝物库】开启宝箱 #{target_idx + 1}")
             return True
         else:
             self._chest_click_count = 0
@@ -299,11 +498,31 @@ class SceneRouter:
         if claim_weekly and not any(w in text_corpus for w in ("補充戰利品", "补充战利品", "消耗60個埃忒耳", "消耗60个埃忒耳")):
             m_voucher = re.search(r"(\d+)\s*/\s*4", text_corpus)
             has_free_voucher = (m_voucher is not None and int(m_voucher.group(1)) > 0)
+            # 跳过战利品警告弹窗：「尚有可獲得的額外戰利品 / 不使用戰利品認證卡牌直接繼續嗎？」
+            is_skip_loot_warning = any(
+                k in text_corpus for k in (
+                    "尚有可", "不使用戰利品", "不使用战利品", "不使用利品",
+                    "直接繼續", "直接继续", "直接縫", "不再顯示", "不再显示",
+                )
+            ) and any(k in text_corpus for k in ("戰利品", "战利品", "利品", "戟利品", "認證卡牌", "认证卡牌", "懿證卡牌"))
+            if is_skip_loot_warning:
+                if has_free_voucher:
+                    logger.info(
+                        f"【每周战利品 -> 拦截跳过】检测到「尚有可獲得的額外戰利品」警告弹窗 (剩余 {m_voucher.group(0)}) -> 按 ESC 取消并返回领取免费战利品..."
+                    )
+                    self._record(state, "safety:cancel_skip_weekly_loot")
+                    self.ctx.input.tap_action("cancel", delay_after=1.4, label="【战利品】取消跳过(ESC)")
+                    return True
+                else:
+                    logger.info("【每周战利品】免费额度已用完 (0/4)，确认直接继续...")
+                    self._record(state, "safety:confirm_skip_weekly_loot")
+                    self.ctx.input.tap_action("confirm", delay_after=1.4, label="【战利品】确认继续(ENTER)")
+                    return True
             # 二次确认弹窗：「卡厄思戰利品 / 使用1張戰利品認證卡牌兌換獎勵」-> 点击橙色【獲得 1】(0.658, 0.690)
-            is_loot_confirm_modal = any(
+            is_loot_confirm_modal = (not is_skip_loot_warning) and any(
                 k in text_corpus for k in (
                     "卡厄思戰利品", "卡厄思战利品", "卡厄思戟利品", "卡厄思利品",
-                    "兌換獎勵", "兑换奖励", "可獲得獎勵", "可获得奖励", "懿證卡牌", "使用1张利品", "使用1張戰利品",
+                    "兌換獎勵", "兑换奖励", "可獲得獎勵", "可获得奖励", "使用1张利品", "使用1張戰利品",
                 )
             ) and any(k in text_corpus for k in ("取消", "獲得", "获得", "認證卡牌", "认证卡牌", "懿證卡牌"))
             if has_free_voucher and is_loot_confirm_modal:
@@ -316,13 +535,10 @@ class SceneRouter:
                 return True
             already_claimed = any(k in text_corpus for k in ("獲得了額外", "获得了额外", "得了额外", "得了額外"))
             has_extra_loot_prompt = (not already_claimed) and (
-                any(k in text_corpus for k in ("額外戰利品", "额外战利品", "额外利品", "額外利品", "消耗1個戰利品", "消耗1个战利品", "戰利品認證", "战利品认证"))
-                and any(
-                    any(k in (getattr(t, "text", "") or "") for k in ("獲得", "获得", "F2", "領取", "领取", "認證", "认证"))
-                    and getattr(t, "center_rel", (0, 0))[0] >= 0.65
-                    and 0.30 <= getattr(t, "center_rel", (0, 0))[1] <= 0.48
-                    for t in (ocr_targets or [])
-                )
+                any(k in text_corpus for k in (
+                    "額外戰利品", "额外战利品", "额外戟利品", "額外戟利品",
+                    "额外利品", "額外利品", "消耗1個戰利品", "消耗1个战利品", "戰利品認證", "战利品认证",
+                ))
             )
             if has_free_voucher and has_extra_loot_prompt:
                 logger.info(
@@ -551,9 +767,11 @@ class SceneRouter:
         # 真机证据 (17_snow_copy_screen.png)：顶部「選擇刻印的記憶」，三张「記憶：...」卡 + 下方「重新搜索 5/5」，
         # 右下角橙色「ENTER 確認」(0.890, 0.880)。单击选中卡后必须点击橙色【確認】推进。
         # -------------------------------------------------------------
-        is_memory_engrave = any(
-            w in text_corpus for w in ["刻印的記憶", "刻印的記", "刻印的记忆", "記憶："]
-        ) and any(w in text_corpus for w in ["重新搜索", "長按卡牌", "长按卡牌", "確認", "确认", "ENTER"])
+        is_memory_engrave = (
+            any(w in text_corpus for w in ["刻印的記憶", "刻印的記", "刻印的记忆", "記憶："])
+            and any(w in text_corpus for w in ["重新搜索", "長按卡牌", "长按卡牌", "確認", "确认", "ENTER"])
+            and not any(w in text_corpus for w in ["欲領取", "欲领取", "领取卡牌", "領取卡牌", "卡牌獎勵", "卡牌奖励", "pt", "PT", "等級", "等级"])
+        )
         if is_memory_engrave:
             from ..logic.target_manager import TargetManager, resolve_build_preferences
             bp = resolve_build_preferences(self.config)
@@ -788,6 +1006,16 @@ class SceneRouter:
         # L1「文字锁定」优先：稳定 UI 文字（例如配队界面的 `配置隊伍`）直接定案，
         # 不参加打分池竞争 —— 真机上它就是因为去竞争才被"局内互动事件/肉鸽选路(各65)"抢走。
         locked = text_locked_scene(clean_corpus)
+        # 主线/活动故事模式下，若画面含「故事/觀看故事/第N章/#0」等故事选关特征，绝不误锁为银河系灾害难度选择
+        if locked is not None and locked[0] == SceneType.GALAXY_DISASTER and (
+            self.config.get("mode") == "main_story"
+            and any(w in clean_corpus for w in ["故事", "觀看故事", "观看故事", "第1章", "第2章", "第3章", "第4章", "#0", "#1"])
+        ):
+            logger.info(f"【文字锁定豁免】主线/故事模式下忽略银河系灾害误锁 ({locked[1]})，交由打分池判定...")
+            locked = None
+        if locked is not None and locked[0] == SceneType.STAGE_MAP and "故事选关" in locked[1] and self.config.get("mode") != "main_story":
+            logger.info(f"【文字锁定豁免】非主线故事模式 ({self.config.get('mode')}) 下忽略故事选关锁定 ({locked[1]})...")
+            locked = None
         if locked is not None:
             res = SceneResult(scene=locked[0], confidence=100.0, second_scene=SceneType.UNKNOWN,
                               second_score=0.0, margin=100.0, all_scores={},
@@ -802,8 +1030,11 @@ class SceneRouter:
             self._unknown_streak = 0
             if res.scene in DUNGEON_SCENES and res.confidence >= 60.0:
                 self._phase = "dungeon"
+                self._gd_tier_probe_lv = None
             elif res.scene in OUTER_SCENES:
                 self._phase = "outer"
+            if res.scene != SceneType.GALAXY_DISASTER:
+                self._gd_tier_probe_lv = None
 
         logger.info(f"【场景路由执行】-> [{res.scene.value}] (置信度={res.confidence:.1f}, 领先分差={res.margin:.1f})")
 
@@ -971,12 +1202,45 @@ class SceneRouter:
                     self.ctx.input.click_rel(0.638, 0.868, delay_after=2.5, label="【银河系灾害】继续进行中卡厄思")
                 return True
             if any(k in text_corpus for k in ["難度", "难度", "探索度", "獎勵資訊", "奖励资讯", "再次觀測", "再次观测", "天上防護牆", "天上防护墙", "天上防護", "天上防护"]):
-                logger.info("【流程进度 -> 银河系灾害】检测到卡厄思难度选择界面，点击右下角【進入】...")
+                # 自动探测是否解锁了更高一档难度：每次从局内返回难度页时，先尝试点击当前发光圆圈正下方一格 (y + 0.108)；
+                # 若 LV 升高则继续下探，若 LV 未变（下方仍为锁🔒或已达最高档）则立刻点击【進入】开打最新最高等级！
+                m_lv = re.search(r"LV\.?\s*(\d+)", text_corpus, re.IGNORECASE)
+                cur_lv = int(m_lv.group(1)) if m_lv else -1
+                if getattr(self, "_gd_tier_probe_lv", None) != cur_lv:
+                    self._gd_tier_probe_lv = cur_lv
+                    glow_y = 0.620
+                    if raw_img is not None and raw_img.size > 0:
+                        ih, iw = raw_img.shape[:2]
+                        rail = raw_img[int(0.18 * ih):int(0.76 * ih), int(0.04 * iw):int(0.11 * iw)]
+                        if rail.size > 0:
+                            hsv_r = cv2.cvtColor(rail, cv2.COLOR_BGR2HSV)
+                            glow_mask = cv2.inRange(hsv_r, np.array([135, 35, 200]), np.array([179, 255, 255]))
+                            ys = np.where(glow_mask > 0)[0]
+                            if len(ys) >= 40:
+                                glow_y = (float(np.median(ys)) + 0.18 * ih) / float(ih)
+                    next_y = min(0.745, glow_y + 0.108)
+                    logger.info(
+                        f"【流程进度 -> 银河系灾害】当前难度 LV.{cur_lv if cur_lv > 0 else '?'} (发光位 y={glow_y:.3f}) -> "
+                        f"先探测下方一档 (0.072, {next_y:.3f}) 确保永远挑战最新最高等级..."
+                    )
+                    self.ctx.input.click_rel(0.072, next_y, delay_after=0.9, label="【银河系灾害】探测最高难度")
+                    return True
+                logger.info(
+                    f"【流程进度 -> 银河系灾害】已锁定最新最高解锁难度 LV.{cur_lv if cur_lv > 0 else '?'}，点击右下角【進入】..."
+                )
+                try:
+                    from ..core.sample_logger import SAMPLE_LOGGER
+                    preset_name = str((self.config.get("build_preferences", {}) or {}).get("preset", "rossweisse_flash"))
+                    SAMPLE_LOGGER.new_run(mode="galaxy_disaster", level=cur_lv, preset=preset_name)
+                    if getattr(self, "story_pusher", None) and getattr(self.story_pusher, "node_engine", None):
+                        self.story_pusher.node_engine.econ.reset()
+                except Exception:  # noqa: BLE001
+                    pass
                 enter_t = next((t for t in (ocr_targets or []) if getattr(t, "text", "").strip() in ("進入", "进入") and getattr(t, "center_rel", (0, 0))[0] > 0.70 and getattr(t, "center_rel", (0, 0))[1] > 0.75), None)
                 if enter_t is not None:
-                    self.ctx.input.click_target(enter_t, delay_after=2.0, label="【银河系灾害】難度進入(OCR)")
+                    self.ctx.input.click_target(enter_t, delay_after=1.6, label="【银河系灾害】難度進入(OCR)")
                 else:
-                    self.ctx.input.click_area_rel(0.72, 0.83, 0.94, 0.91, delay_after=2.0, label="【银河系灾害】難度進入")
+                    self.ctx.input.click_area_rel(0.72, 0.83, 0.94, 0.91, delay_after=1.6, label="【银河系灾害】難度進入")
                 return True
             if any(k in text_corpus for k in ["賽季資訊", "赛季资讯", "星雲扭曲", "星云扭曲", "銀河徽章", "银河徽章", "環境變數", "环境变量", "大龜裂", "大龟裂"]):
                 logger.info("【流程进度 -> 银河系灾害】检测到雪上凝結主地图，点击【卡厄思】入口...")

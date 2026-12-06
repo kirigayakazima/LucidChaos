@@ -20,14 +20,25 @@ class InputController:
         # 最近一次动作的可读描述（形如 "click_client(1980,617) 【搜索】气泡#0 x3"）。
         # 供"全局卡死守卫"判断"同一个动作是不是在反复重复"（强循环信号）。
         self.last_action: str = ""
+        # 动作后等待倍率（类似 MAA 极速节奏，由 config.system.action_delay_multiplier 注入）
+        self.delay_scale: float = 1.0
+
+    def _sleep_after(self, delay_after: float) -> None:
+        if delay_after <= 0:
+            return
+        scale = max(0.25, min(2.0, float(getattr(self, "delay_scale", 1.0))))
+        eff = delay_after * scale
+        if scale < 1.0:
+            eff = max(min(delay_after, 0.12), eff)
+        time.sleep(eff)
 
     @staticmethod
     def _make_lparam(cx: int, cy: int) -> int:
         return (cy << 16) | (cx & 0xFFFF)
 
     def click_client(self, cx: int, cy: int, delay_after: float = 0.2, jitter: int = 4, label: Optional[str] = None,
-                     press_ms: int = 80, move_gap_ms: int = 20,
-                     clicks: int = 1, click_gap_ms: int = 90):
+                     press_ms: int = 50, move_gap_ms: int = 10,
+                     clicks: int = 1, click_gap_ms: int = 65):
         """
         Click at client pixel coordinates with natural random jitter tolerance.
 
@@ -93,7 +104,7 @@ class InputController:
                 win32gui.PostMessage(hwnd, win32con.WM_LBUTTONDOWN, win32con.MK_LBUTTON, lparam)
                 time.sleep(press_ms / 1000.0)  # Hold click momentarily for game engine recognition
                 win32gui.PostMessage(hwnd, win32con.WM_LBUTTONUP, 0, lparam)
-            time.sleep(delay_after)
+            self._sleep_after(delay_after)
         except Exception as e:
             # Handle Windows UIPI Access is denied (WinError 5)
             import logging
@@ -318,7 +329,7 @@ class InputController:
             win32gui.PostMessage(hwnd, win32con.WM_KEYDOWN, vk_code, down)
             time.sleep(max(0.01, hold_ms / 1000.0))
             win32gui.PostMessage(hwnd, win32con.WM_KEYUP, vk_code, up)
-            time.sleep(delay_after)
+            self._sleep_after(delay_after)
         except Exception as e:
             import logging
             logging.getLogger("Input").error(

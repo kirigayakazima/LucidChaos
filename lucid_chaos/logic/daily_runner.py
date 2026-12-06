@@ -490,26 +490,24 @@ class DailyTaskRunner:
 
     @staticmethod
     def _is_ark_city_hub(corpus: str) -> bool:
-        return (
-            "方舟都市" in corpus
-            and any(k in corpus for k in ("政策室", "庭院咖啡廳", "星光食堂"))
-            and "行政區域" in corpus
-            and "市中心" in corpus
-            and "渡假區" in corpus
-        )
+        if "方舟都市" not in corpus:
+            return False
+        # 注意：进入【行政區域】后，左上“方舟都市”与底部功能栏（政策室/庭院咖啡廳等）依然可见；
+        # 只有四大区域（市中心/渡假區/學院/行政區域）同时出现至少 2 个时，才代表处于方舟都市主城总览！
+        district_markers = ("市中心", "渡假區", "學院", "行政區域")
+        return sum(1 for k in district_markers if k in corpus) >= 2
 
     @staticmethod
     def _find_pink_outing_pins(img_bgr: np.ndarray) -> List[Tuple[float, float]]:
         """Detect unvisited Outing pins in Admin District by their pink heart badge."""
         h, w = img_bgr.shape[:2]
-        roi = img_bgr[int(0.12 * h):int(0.78 * h), int(0.12 * w):int(0.85 * w)]
+        # 底部 0.72 以下为方舟都市底栏（政策室/治疗中心/研究设施等），严禁将底栏或红点误识别为外出气泡
+        roi = img_bgr[int(0.12 * h):int(0.72 * h), int(0.12 * w):int(0.85 * w)]
         if roi.size == 0:
             return []
         hsv = cv2.cvtColor(roi, cv2.COLOR_BGR2HSV)
-        # Bright pink/magenta hue around 155..179 (or 0..4) with high saturation
-        m1 = cv2.inRange(hsv, np.array([155, 85, 160]), np.array([179, 255, 255]))
-        m2 = cv2.inRange(hsv, np.array([0, 90, 180]), np.array([4, 255, 255]))
-        mask = m1 | m2
+        # 仅匹配亮粉/品红心形气泡 (Hue 155..175)，不匹配纯红通知菱形 (Hue 0..4)
+        mask = cv2.inRange(hsv, np.array([155, 85, 160]), np.array([175, 255, 255]))
         kernel = np.ones((5, 5), np.uint8)
         mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, kernel)
         contours, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
@@ -522,7 +520,7 @@ class DailyTaskRunner:
             x, y, bw, bh = cv2.boundingRect(c)
             # Heart sits slightly top-left of avatar pin; click slightly below-right toward avatar center
             rx = (x + bw * 0.85 + int(0.12 * w)) / w
-            ry = (y + bh * 1.45 + int(0.12 * h)) / h
+            ry = min(0.73, (y + bh * 1.45 + int(0.12 * h)) / h)
             pins.append((rx, ry))
         return pins
 
@@ -631,8 +629,14 @@ class DailyTaskRunner:
             self.ctx.input.click_rel(0.737, 0.839, delay_after=1.8, label="【咖啡】确认點餐")
             return True
 
-        # 咖啡厅主界面
-        if "庭院咖啡" in corpus:
+        # 方舟都市主页 -> 点击 庭院咖啡廳（必须先于 "庭院咖啡" in corpus 判定，否则底部图标文字会误触发！）
+        if self._is_ark_city_hub(corpus):
+            logger.info("【方舟都市 -> 咖啡】点击进入【庭院咖啡廳】...")
+            self.ctx.input.click_rel(0.444, 0.850, delay_after=1.5, label="【方舟都市】庭院咖啡廳")
+            return True
+
+        # 咖啡厅主界面（排除方舟都市主城/行政区域底栏同时出现"星光食堂/政策室"的情况）
+        if "庭院咖啡" in corpus and not any(k in corpus for k in ("星光食堂", "政策室", "諾諾商店")):
             order_btn = next((t for t in targets if "點餐" in t.text or "点餐" in t.text), None)
             if order_btn is not None:
                 logger.info("【方舟都市 -> 咖啡】进入庭院咖啡廳，点击右下【點餐】...")
@@ -644,12 +648,6 @@ class DailyTaskRunner:
                 self._advance_to_next_enabled_phase()
             return True
 
-        # 方舟都市主页 -> 点击 庭院咖啡廳
-        if self._is_ark_city_hub(corpus):
-            logger.info("【方舟都市 -> 咖啡】点击进入【庭院咖啡廳】...")
-            self.ctx.input.click_rel(0.444, 0.850, delay_after=1.5, label="【方舟都市】庭院咖啡廳")
-            return True
-
         self._navigate_to_ark_city(corpus)
         return True
 
@@ -657,7 +655,7 @@ class DailyTaskRunner:
     # Phase 2: Policy Office (政策室)
     # ------------------------------------------------------------------
     def _step_policy(self, img, targets, texts, corpus) -> bool:
-        if "政策室" in corpus:
+        if "政策室" in corpus and not any(k in corpus for k in ("庭院咖啡", "星光食堂", "諾諾商店")):
             # 1. 已无待处理政策
             if any(k in corpus for k in ("目前没有待", "目前沒有待", "已經確認所有案件", "已經确懿所有案件", "8/0", "0/8")):
                 logger.info("【方舟都市 -> 政策室】全部待处理政策已审批完成 (0/8)，返回方舟都市...")
@@ -741,6 +739,12 @@ class DailyTaskRunner:
             self.ctx.input.click_rel(0.820, 0.848, delay_after=1.3, label="【外出】一起消磨時間")
             return True
 
+        # 5.5 方舟都市主页 -> 点击 行政區域（必须先于 "行政區域" in corpus 判定，否则主城地图上的 4 颗粉色爱心会被误点！）
+        if self._is_ark_city_hub(corpus):
+            logger.info("【方舟都市 -> 外出】进入【行政區域】...")
+            self.ctx.input.click_rel(0.789, 0.460, delay_after=1.5, label="【方舟都市】行政區域")
+            return True
+
         # 6. 行政區域地图：查找粉色心形气泡
         if "行政區域" in corpus:
             self._outing_done_cur = False
@@ -758,6 +762,12 @@ class DailyTaskRunner:
                 self._advance_to_next_enabled_phase()
             return True
 
+        # 6.5 防误入其他建筑界面（政策室/咖啡厅/治疗中心等）-> 立刻返回方舟都市
+        if any(k in corpus for k in ("政策室", "庭院咖啡", "治療中心", "研究設施", "星光食堂", "諾諾商店")) and "行政區域" not in corpus and "外出" not in corpus:
+            logger.info("【方舟都市 -> 外出】检测到误入其他建筑界面，返回方舟都市...")
+            self.ctx.input.click_rel(0.045, 0.093, delay_after=1.4, label="【外出】退出误入界面")
+            return True
+
         # 7. 剧情对白 / 选项（CTRL / SPACE / 选项框）
         if "CTRL" in corpus or "SPACE" in corpus or (not self._is_ark_city_hub(corpus) and not self._is_lobby(corpus)):
             opts = [t for t in targets if 0.30 <= t.center_rel[1] <= 0.65 and 0.30 <= t.center_rel[0] <= 0.70 and len(t.text) >= 3]
@@ -767,12 +777,6 @@ class DailyTaskRunner:
                 return True
             logger.info("【方舟都市 -> 外出】点击右上角【▷| 跳过】推进外出剧情...")
             self.ctx.input.click_rel(0.766, 0.100, delay_after=1.3, label="【外出】跳过剧情")
-            return True
-
-        # 8. 方舟都市主页 -> 点击 行政區域
-        if self._is_ark_city_hub(corpus):
-            logger.info("【方舟都市 -> 外出】进入【行政區域】...")
-            self.ctx.input.click_rel(0.789, 0.460, delay_after=1.5, label="【方舟都市】行政區域")
             return True
 
         self._navigate_to_ark_city(corpus)

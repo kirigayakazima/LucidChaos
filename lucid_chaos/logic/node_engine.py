@@ -80,6 +80,34 @@ class NodeDecisionEngine:
         self._camp_shop_visited: bool = False
         self._shop_visit_ticks: int = 0
         self._shop_deleted_card: bool = False
+        self._shop_clicked_epiphany: bool = False
+        self._last_snap_ts: float = 0.0
+        # 动态边际效用经济状态（随节点推进与剩余商店数动态计算删牌保留金与购装效用）
+        from .economy_planner import RunEconomyState
+        self.econ = RunEconomyState()
+
+    def _save_camp_shop_snap(self, raw_img: Optional[np.ndarray], tag: str) -> None:
+        """进营地/商店时各留存一张高清原图到 data/camp_snaps/（最多保留 20 张），便于精准标定角色头顶灵光一闪图标。"""
+        if raw_img is None or getattr(raw_img, "size", 0) == 0:
+            return
+        now = time.time()
+        if now - getattr(self, "_last_snap_ts", 0.0) < 6.0:
+            return
+        self._last_snap_ts = now
+        try:
+            from pathlib import Path as _P
+            snap_dir = _P(__file__).resolve().parent.parent / "data" / "camp_snaps"
+            snap_dir.mkdir(parents=True, exist_ok=True)
+            fname = f"{time.strftime('%Y%m%d-%H%M%S')}_{tag}.png"
+            ok, buf = cv2.imencode(".png", raw_img)
+            if ok:
+                (snap_dir / fname).write_bytes(buf.tobytes())
+            # 最多保留最近 20 张，防占磁盘
+            snaps = sorted(snap_dir.glob("*.png"), key=lambda p: p.stat().st_mtime)
+            for old in snaps[:-20]:
+                old.unlink(missing_ok=True)
+        except Exception:  # noqa: BLE001
+            pass
 
     @classmethod
     def _get_recommend_badge_template(cls) -> Optional[np.ndarray]:
@@ -305,13 +333,34 @@ class NodeDecisionEngine:
                 logger.warning("【卡牌领奖分配】未能识别出可用战斗员，兜底尝试第 1 位战斗员...")
                 available_heroes = [1]
 
+            # 雪上凝結赛季/记忆卡片（如 記憶：約定 / 記憶：怨魁 / [記憶／幕] 等）：
+            # 绝不能塞给 1 号位主C（羅斯薇瑟，会污染片鱗合體明滅劍卡组且占存档 pt）！
+            # 优选 3 号位（奧爾萊亞）承接，其次 2 号位（米卡），保留主C与回AP辅助卡组极度精简。
+            is_season_memory_card = any(
+                k in text_corpus for k in [
+                    "記憶：", "记忆：", "記憶/", "記憶／", "记忆/", "记忆／",
+                    "雪上", "凝結", "賽季", "赛季", "禁忌", "誓約", "誓约",
+                ]
+            )
+            if is_season_memory_card:
+                preferred_order = [h for h in (3, 2, 1) if h in available_heroes]
+                if preferred_order:
+                    available_heroes = preferred_order
+                recommended_heroes = [h for h in recommended_heroes if h != 1]
+
             ladder_idx = ActionLadder.index_for(getattr(self, "_evt_stuck", 0), len(available_heroes))
             if recommended_heroes and ladder_idx == 0:
                 chosen_hero = recommended_heroes[0]
                 logger.info(f"【卡牌领奖分配】采纳系统推荐战斗员 {chosen_hero}...")
             else:
                 chosen_hero = available_heroes[ladder_idx]
-                logger.info(f"【卡牌领奖分配】选择可用战斗员 {chosen_hero} (可用列表: {available_heroes}, 尝试序号: {ladder_idx + 1})...")
+                if is_season_memory_card:
+                    logger.info(
+                        f"【卡牌领奖分配 -> 赛季卡保护主C】检测到雪上赛季/记忆卡，避开 1 号位羅斯薇瑟 -> "
+                        f"分配给第 {chosen_hero} 号位辅助 (可用顺序: {available_heroes})..."
+                    )
+                else:
+                    logger.info(f"【卡牌领奖分配】选择可用战斗员 {chosen_hero} (可用列表: {available_heroes}, 尝试序号: {ladder_idx + 1})...")
 
             target_ry = hero_click_ys[chosen_hero - 1]
             self.ctx.input.click_rel(0.600, target_ry, delay_after=0.6, label=f"【卡牌领奖】选择第{chosen_hero}战斗员")
@@ -538,41 +587,81 @@ class NodeDecisionEngine:
         # -------------------------------------------------------------
         # 阶段四：战斗员分配界面（請選擇戰鬥員）
         # -------------------------------------------------------------
-        # 三名战斗员与三个装备槽的坐标定义：
+        # 先检查是否为【商店购买预览页】（底部左侧「取消」+ 右侧「購買 XXX」；免费掉落只有 跳過/確認，绝无「取消」）：
+        # 若右侧「購買」按钮为灰色（金币不足买不起，价格变红），立刻按 ESC / 点取消退出，绝不原地死点！
+        is_shop_buy_preview = any(k in text_corpus for k in ("取消", "購買", "购买", "購置"))
+        if is_shop_buy_preview and raw_img is not None and raw_img.size > 0:
+            buy_crop = raw_img[int(0.85 * h):int(0.93 * h), int(0.51 * w):int(0.76 * w)]
+            hsv_buy = cv2.cvtColor(buy_crop, cv2.COLOR_BGR2HSV) if buy_crop.size > 0 else None
+            buy_is_orange = (
+                hsv_buy is not None
+                and np.count_nonzero(cv2.inRange(hsv_buy, np.array([8, 120, 140]), np.array([25, 255, 255]))) >= 1500
+            )
+            if not buy_is_orange:
+                logger.warning("【商店购买拦截】检测到商店装备购买预览且金币不足（購買按钮灰置）-> 立刻按 ESC / 点击【取消】退出！")
+                self.ctx.input.click_rel(0.360, 0.890, delay_after=0.8, label="【商店】取消购买(金币不足)")
+                self.ctx.input.tap_action("cancel", delay_after=0.8, label="【商店】ESC取消购买")
+                return True
+        # 三名战斗员与三个装备槽的坐标定义（含外框用于发光检测，内框用于空/满亮度检测）：
         # 槽位1=武器 (rx: 0.74~0.785), 槽位2=防具 (rx: 0.81~0.855), 槽位3=饰品 (rx: 0.88~0.925)
         # 战斗员行：行1=(0.26~0.36), 行2=(0.47~0.57), 行3=(0.68~0.78)
         slot_xs = [(0.740, 0.785), (0.810, 0.855), (0.880, 0.925)]
+        slot_frame_xs = [(0.724, 0.792), (0.794, 0.862), (0.864, 0.932)]
         row_ys = [(0.260, 0.360), (0.470, 0.570), (0.680, 0.780)]
         hero_click_ys = [0.290, 0.510, 0.730]
+        slot_names = ["武器(槽位1)", "防具(槽位2)", "饰品(槽位3)"]
 
-        # 1. 寻找当前发光的装备槽（主人："发光的就是当前的装备栏"）
+        # 1. 精准锁定目标装备槽位：
+        #    第一优先：左侧装备卡属性主词条（武器固定「攻擊力」、防具固定「防禦力」、饰品固定「HP」），100% 确定，绝不因暗色图标误判成武器！
+        #    第二兜底：检测外框发光像素（slot_frame_xs 含边框，修复旧版仅裁内部导致 glow=[0,0,0] 默认武器的问题）
+        targets_eq = self._ocr_targets(raw_img, state)
+        left_card_texts = " ".join(
+            (getattr(t, "text", "") or "")
+            for t in targets_eq
+            if getattr(t, "center_rel", (1.0, 1.0))[0] <= 0.55 and 0.35 <= getattr(t, "center_rel", (0.0, 0.0))[1] <= 0.65
+        )
+        ocr_slot_idx = None
+        if any(k in left_card_texts for k in ("攻擊力", "攻击力", "攻擎力", "ATK")):
+            ocr_slot_idx = 0
+        elif any(k in left_card_texts for k in ("防禦力", "防御力", "防微力", "防备力", "DEF")):
+            ocr_slot_idx = 1
+        elif re.search(r"\bHP\b|生命", left_card_texts, re.IGNORECASE):
+            ocr_slot_idx = 2
+
         glow_scores = [0, 0, 0]
         for s in range(3):
             for r in range(3):
-                x1, x2 = int(slot_xs[s][0] * w), int(slot_xs[s][1] * w)
+                x1, x2 = int(slot_frame_xs[s][0] * w), int(slot_frame_xs[s][1] * w)
                 y1, y2 = int(row_ys[r][0] * h), int(row_ys[r][1] * h)
                 crop_slot = raw_img[y1:y2, x1:x2]
-                # 只有未装备的槽位（背景较暗，均值 < 75）上的高亮轮廓（白边/发光图标 > 180）才代表发光槽位
                 if crop_slot.mean() < 75:
-                    bright_cnt = np.count_nonzero(crop_slot > 180)
-                    glow_scores[s] += bright_cnt
+                    glow_scores[s] += int(np.count_nonzero(crop_slot > 165))
 
-        target_slot_idx = int(np.argmax(glow_scores))
-        slot_names = ["武器(槽位1)", "防具(槽位2)", "饰品(槽位3)"]
-        logger.info(f"【获得装备 -> 槽位分析】发光特征分析: {glow_scores} -> 锁定目标装备类型: {slot_names[target_slot_idx]}")
+        if ocr_slot_idx is not None:
+            target_slot_idx = ocr_slot_idx
+            logger.info(f"【获得装备 -> 槽位分析】主词条锁定({left_card_texts[:24].strip()}) | 发光={glow_scores} -> 锁定目标装备类型: {slot_names[target_slot_idx]}")
+        else:
+            target_slot_idx = int(np.argmax(glow_scores))
+            logger.info(f"【获得装备 -> 槽位分析】发光特征分析: {glow_scores} -> 锁定目标装备类型: {slot_names[target_slot_idx]}")
 
-        # 2. 分析各战斗员在 target_slot_idx 上的装备状态（均值 < 75 判定为未穿戴/空）
+        # 2. 分析各战斗员在 target_slot_idx 上的装备状态（均值 < 70 判定为未穿戴/空）
         empty_heroes = []
         for r in range(3):
             x1, x2 = int(slot_xs[target_slot_idx][0] * w), int(slot_xs[target_slot_idx][1] * w)
             y1, y2 = int(row_ys[r][0] * h), int(row_ys[r][1] * h)
             slot_mean = raw_img[y1:y2, x1:x2].mean()
-            if slot_mean < 75:
+            if slot_mean < 70:
                 empty_heroes.append(r + 1)
             else:
                 logger.info(f"【获得装备 -> 状态检测】战斗员 {r + 1} 的 {slot_names[target_slot_idx]} 已有装备 (亮度={slot_mean:.1f})，跳过该角色")
 
-        # 3. 决定目标战斗员（空槽优先 + 按主C/辅助定位分装：攻击/暴击装优先1号主C，AP/治疗/护盾装优先2/3号辅助）
+        # 3. 决定目标战斗员（严格三层清晰规则）：
+        #    第一层（绝对优先）：只要有战斗员该槽位为空 -> 必须补齐空槽的人，绝不覆盖已有装备的人！
+        #      - 若系统【推薦】指向的正好是空槽角色 -> 直接选推荐角色；
+        #      - 否则在空槽角色中优先 RL 推荐或按定位匹配（辅助装优先 2/3 号位，输出装优先 1 号位）。
+        #    第二层（全员该槽位均已穿戴）：
+        #      - 若有系统【推薦】 -> 采纳系统推荐；
+        #      - 否则仅当新装备命中 T0 毕业词条 (>=45) 才替换 1 号位主C，普通装备给 3 号位护住主C毕业装。
         bp = resolve_build_preferences(self.config)
         is_support_gear = (
             bp.get("enabled", True)
@@ -582,35 +671,88 @@ class NodeDecisionEngine:
         )
         preferred_order = [2, 3, 1] if is_support_gear else [1, 2, 3]
 
-        chosen_hero = preferred_order[0]
-        if empty_heroes:
-            # 优先分配给装备栏为空且定位匹配的角色！
-            chosen_hero = next((h_id for h_id in preferred_order if h_id in empty_heroes), empty_heroes[0])
-            role_note = "辅助向装备->优先2/3号位" if is_support_gear else "输出/通用装->优先1号主C"
-            logger.info(
-                f"【获得装备 -> 智能分配】检测到战斗员 {empty_heroes} 的 {slot_names[target_slot_idx]} 仍为空"
-                f" ({role_note})，优先分配给战斗员 {chosen_hero}！"
+        rec_hero = None
+        for t in targets_eq:
+            txt = getattr(t, "text", "") or (t.get("text", "") if isinstance(t, dict) else "")
+            loc = t.center_rel if hasattr(t, "center_rel") else None
+            if loc is not None and loc[0] >= 0.52 and any(k in txt for k in ("推薦", "推荐", "推属", "推篤", "薦")):
+                rec_hero = 1 if loc[1] < 0.40 else (2 if loc[1] < 0.62 else 3)
+                break
+
+        # 同步扫描 3x3 装备覆盖矩阵供 AlphaChaos PPO (<0.3ms) 评估边际收益
+        gear_tiers = [[0, 0, 0], [0, 0, 0], [0, 0, 0]]
+        for rr in range(3):
+            for ss in range(3):
+                gx1, gx2 = int(slot_xs[ss][0] * w), int(slot_xs[ss][1] * w)
+                gy1, gy2 = int(row_ys[rr][0] * h), int(row_ys[rr][1] * h)
+                gear_tiers[rr][ss] = 2 if raw_img[gy1:gy2, gx1:gx2].mean() >= 75 else 0
+
+        eq_kws = bp.get("equipment_keywords", {}) if bp.get("enabled", True) else {}
+        item_score, item_hits = TargetManager.score_text_keywords(text_corpus, eq_kws)
+        est_item_tier = 4 if item_score >= 60 else (3 if item_score >= 45 else 2)
+        econ = getattr(self, "econ_state", None)
+        prog_ratio = econ.progress_ratio if econ is not None else 0.5
+
+        rl_equip_hero = None
+        rl_equip_note = ""
+        try:
+            from ..rl.macro_advisor import RL_MACRO_ADVISOR
+            rl_eq = RL_MACRO_ADVISOR.advise_equip_hero(
+                gear_tiers=gear_tiers,
+                item_slot=target_slot_idx,
+                item_tier=est_item_tier,
+                rec_hero=(rec_hero - 1) if rec_hero is not None else -1,
+                progress_ratio=prog_ratio,
             )
-        else:
-            # 如果三名角色均已有装备，检查是否有推荐角色
-            rec_loc = None
-            targets = self._ocr_targets(raw_img, state)
-            for t in targets:
-                txt = getattr(t, "text", "") or (t.get("text", "") if isinstance(t, dict) else "")
-                if any(k in txt for k in ["推薦", "推荐"]):
-                    rec_loc = t.center_rel if hasattr(t, "center_rel") else None
-                    break
-            if rec_loc is not None:
-                if rec_loc[1] < 0.38:
-                    chosen_hero = 1
-                elif rec_loc[1] < 0.60:
-                    chosen_hero = 2
-                else:
-                    chosen_hero = 3
-                logger.info(f"【获得装备 -> 智能分配】所有战斗员均已有装备，采纳系统推荐战斗员 {chosen_hero}...")
+            if rl_eq is not None:
+                rl_equip_hero = rl_eq[0] + 1
+                rl_equip_note = rl_eq[2]
+        except Exception:  # noqa: BLE001
+            pass
+
+        if empty_heroes:
+            if rec_hero is not None and rec_hero in empty_heroes:
+                chosen_hero = rec_hero
+                logger.info(
+                    f"【获得装备 -> 补齐空槽+推荐】优先补齐空槽 {empty_heroes} 且命中系统【推薦】战斗员 {chosen_hero}！"
+                )
+            elif rl_equip_hero is not None and rl_equip_hero in empty_heroes:
+                chosen_hero = rl_equip_hero
+                logger.info(f"【获得装备 -> 补齐空槽+RL】空槽 {empty_heroes} | {rl_equip_note}")
             else:
+                chosen_hero = next((h_id for h_id in preferred_order if h_id in empty_heroes), empty_heroes[0])
+                role_note = "辅助向装备->优先2/3号位" if is_support_gear else "输出/通用装->优先1号主C"
+                logger.info(
+                    f"【获得装备 -> 补齐空槽】优先补齐空槽 {empty_heroes}（绝不覆盖已装备角色；{role_note}）-> 分配给战斗员 {chosen_hero}！"
+                )
+        elif rec_hero is not None:
+            chosen_hero = rec_hero
+            logger.info(f"【获得装备 -> 全满采纳推荐】三名角色均已穿戴 {slot_names[target_slot_idx]}，采纳系统【推薦】替换战斗员 {chosen_hero}...")
+        else:
+            if rl_equip_hero is not None and not (rl_equip_hero == 1 and item_score < 45):
+                chosen_hero = rl_equip_hero
+                logger.info(f"【获得装备 -> 全满RL】{rl_equip_note} (词条分={item_score})")
+            elif item_score >= 45:
                 chosen_hero = 1
-                logger.info(f"【获得装备 -> 智能分配】所有战斗员均已有装备且无推荐标签，默认分配给战斗员 {chosen_hero}...")
+                logger.info(f"【获得装备 -> 毕业替换】全员满槽且新装命中高分词条 {item_hits} (得分={item_score}) -> 替换给 1 号位主C！")
+            else:
+                chosen_hero = 3
+                logger.info(f"【获得装备 -> 主C护装】全员满槽且新装得分={item_score}<45，避免顶掉 1 号位毕业装 -> 分配给 3 号位...")
+
+        try:
+            from ..core.sample_logger import SAMPLE_LOGGER
+            SAMPLE_LOGGER.log(
+                "rl_equip_decision",
+                slot=target_slot_idx,
+                empty_heroes=empty_heroes,
+                rec_hero=rec_hero,
+                rl_hero=rl_equip_hero,
+                chosen_hero=chosen_hero,
+                item_score=item_score,
+                hits=item_hits,
+            )
+        except Exception:  # noqa: BLE001
+            pass
 
         # 4. 点击选择目标战斗员
         target_ry = hero_click_ys[chosen_hero - 1]
@@ -631,7 +773,7 @@ class NodeDecisionEngine:
         if any(k in text_corpus for k in ["零號系統", "零号系统", "零号系統", "選擇法典", "选择法典"]):
             return False
         has_epiphany = any(k in text_corpus for k in ["靈光一閃", "灵光一闪", "靈光", "灵光", "一閃", "一闪", "【靈光一】", "靈光一"])
-        has_hero = any(k in text_corpus for k in ["戰鬥員", "战斗员", "戰鬥", "战斗", "隊員", "队员", "欲獲得", "欲获得", "請選擇", "请选择", "撐欲瘦得", "撑欲瘦得", "門眞", "门真", "的門眞", "的门真", "的眞", "的真"])
+        has_hero = any(k in text_corpus for k in ["戰鬥員", "战斗员", "戰鬥", "战斗", "隊員", "队员", "欲獲得", "欲获得", "請選擇", "请选择", "撐欲瘦得", "撑欲瘦得", "門眞", "门真", "的門眞", "的门真", "的眞", "的真", "欲得", "摆欲得", "暹摆", "暹擺", "的围", "的圍", "的戟問"])
         return has_epiphany and has_hero
 
     def is_epiphany_screen(self, raw_img: Optional[np.ndarray] = None, state: Optional[GameState] = None) -> bool:
@@ -789,37 +931,46 @@ class NodeDecisionEngine:
         # 特征：出现「欲觸發靈光一閃」/「欲觸發」/ 顶部有「選擇卡牌 SPACE」
         # 主人规则：当前可看到2张卡，支持滑动浏览；按规则选中卡牌（SPACE/点击）后按 ENTER 确认
         # -------------------------------------------------------------
-        is_trigger_epiphany_card = any(k in text_corpus for k in [
+        is_convert_card = any(k in text_corpus for k in ["欲轉換的卡牌", "欲转换的卡牌", "欲轉換", "欲转换"])
+        is_copy_card = any(k in text_corpus for k in ["欲複製的卡牌", "欲复制的卡牌", "欲複製", "欲复制"])
+        is_trigger_epiphany_card = is_convert_card or is_copy_card or any(k in text_corpus for k in [
             "欲觸發靈光一閃", "欲触发灵光一闪", "觸發靈光一閃", "触发灵光一闪",
             "欲發靈光", "欲发灵光", "欲觸發", "欲触发"
         ]) or (
-            any(k in text_corpus for k in ["選擇卡牌", "选择卡牌"]) and any(k in text_corpus for k in ["SPACE", "CAPS", "靈光一閃", "灵光一闪"])
+            any(k in text_corpus for k in ["選擇卡牌", "选择卡牌", "遥摆卡牌"]) and any(k in text_corpus for k in ["SPACE", "CAPS", "靈光一閃", "灵光一闪"])
         )
 
+        if is_convert_card:
+            logger.info("【转换卡牌】检测到「請選擇1張欲轉換的卡牌」界面 -> 按规则直接按 F1 跳过，不污染卡组...")
+            self.ctx.input.send_key(0x70, delay_after=1.2, label="【转换卡牌】跳过(F1)")
+            return True
+
         if is_trigger_epiphany_card:
-            logger.info("【灵光一闪选牌】检测到「請選擇1張欲觸發靈光一閃的卡牌」界面...")
-            card_ys = [0.310, 0.715]
+            kind_cn = "复制卡牌" if is_copy_card else "触发灵光一闪选牌"
+            logger.info(f"【{kind_cn}】检测到卡组列表选牌界面...")
+            click_x = 0.355
+            card_ys = [0.340, 0.715]
 
             # 若卡住 2 轮以上，尝试向下滚动/拖拽以露显后续卡牌
             if stuck_cnt >= 2:
-                logger.warning("【灵光一闪选牌】前两张卡牌未成功推进，向下滚动浏览更多卡牌...")
-                self.ctx.input.drag_rel(0.355, 0.750, 0.355, 0.250, delay_after=0.6, label="【灵光选牌】向上拖拽浏览")
+                logger.warning(f"【{kind_cn}】前两张卡牌未成功推进，向下滚动浏览更多卡牌...")
+                self.ctx.input.drag_rel(click_x, 0.750, click_x, 0.250, delay_after=0.6, label=f"【{kind_cn}】向上拖拽浏览")
                 time.sleep(0.3)
                 ladder_idx = 0
             else:
                 ladder_idx = ActionLadder.index_for(stuck_cnt, len(card_ys))
 
             click_y = card_ys[ladder_idx]
-            logger.info(f"【灵光一闪选牌】点击选中第 {ladder_idx + 1} 张候选卡牌 (坐标: 0.355, {click_y:.3f})，辅以 SPACE 键...")
-            self.ctx.input.click_rel(0.355, click_y, delay_after=0.4, label=f"【灵光选牌】第{ladder_idx + 1}张卡牌")
+            logger.info(f"【{kind_cn}】点击选中第 {ladder_idx + 1} 张候选卡牌 (坐标: {click_x:.3f}, {click_y:.3f})，辅以 SPACE 键...")
+            self.ctx.input.click_rel(click_x, click_y, delay_after=0.4, label=f"【{kind_cn}】第{ladder_idx + 1}张卡牌")
             time.sleep(0.2)
-            self.ctx.input.send_key(32, delay_after=0.4, label="【灵光选牌】SPACE选择")
+            self.ctx.input.send_key(32, delay_after=0.4, label=f"【{kind_cn}】SPACE选择")
             time.sleep(0.3)
 
-            logger.info("【灵光一闪选牌】已选中卡牌，按 ENTER / 点击【靈光一閃】确认触发...")
-            if not self.ctx.input.tap_action("confirm", delay_after=1.2, label="【灵光选牌】确认(ENTER)"):
-                self.ctx.input.click_area_rel(0.82, 0.88, 0.98, 0.96, delay_after=1.2, label="【灵光选牌】点击靈光一閃")
-            self.ctx.input.click_rel(0.890, 0.925, delay_after=1.0, label="【灵光选牌】点击橙色靈光一閃")
+            logger.info(f"【{kind_cn}】已选中卡牌，按 ENTER / 点击右下角确认...")
+            if not self.ctx.input.tap_action("confirm", delay_after=1.2, label=f"【{kind_cn}】确认(ENTER)"):
+                self.ctx.input.click_area_rel(0.82, 0.85, 0.98, 0.94, delay_after=1.2, label=f"【{kind_cn}】点击确认")
+            self.ctx.input.click_rel(0.895, 0.895, delay_after=1.0, label=f"【{kind_cn}】点击右下角按钮")
             return True
 
         is_epiphany_3cards = any(k in text_corpus for k in [
@@ -1273,16 +1424,23 @@ class NodeDecisionEngine:
             self.ctx.input.click_rel(0.50, 0.46, delay_after=0.6, label="【掷骰】点击中央骰子")
             return True
 
-        # 3.5 Check if treasure chests exist in scene
+        # 3.5 Check if treasure chests exist in scene (优先按头顶 F1/F2/F3 官方快捷键，兜底点气泡/箱体)
         if raw_img is not None:
             from ..core.features import detect_treasure_chests
             chests = detect_treasure_chests(raw_img)
             if chests:
+                fk_pool = [("F1", 0x70), ("F2", 0x71), ("F3", 0x72)]
+                if stuck < min(3, len(chests)):
+                    fk_name, fk_vk = fk_pool[stuck % min(3, len(chests))]
+                    logger.info(f"【局内探索 -> 宝物库】发现 {len(chests)} 个未开启宝箱 -> 优先按快捷键 {fk_name} 开启...")
+                    self.ctx.input.send_key(fk_vk, delay_after=1.8, label=f"【宝物库】开启宝箱({fk_name})")
+                    return True
                 t_idx = min(stuck, len(chests) - 1)
                 cx, cy, sc = chests[t_idx]
+                click_y = max(0.32, cy - 0.13)
                 logger.info(f"【局内探索 -> 宝物库】发现场景中存在 {len(chests)} 个未开启宝箱 (置信度={sc:.2f}) -> "
-                            f"点击开启第 {t_idx + 1} 个宝箱 (坐标: {cx:.3f}, {cy:.3f})...")
-                self.ctx.input.click_rel(cx, cy, delay_after=1.8, label=f"【宝物库】开启宝箱 #{t_idx + 1}")
+                            f"兜底点击第 {t_idx + 1} 个宝箱气泡 (坐标: {cx:.3f}, {click_y:.3f})...")
+                self.ctx.input.click_rel(cx, click_y, delay_after=1.8, label=f"【宝物库】开启宝箱 #{t_idx + 1}")
                 return True
 
         # 4. Check if in-scene interactive search bubbles [🔍] exist
@@ -1336,15 +1494,27 @@ class NodeDecisionEngine:
         return True
 
     def handle_shop(self, state: GameState, raw_img: Optional[np.ndarray] = None) -> bool:
-        """Handle Shop (德朗商店): auto buy high-priority build gear, trigger card removal, then exit."""
-        logger.info("【德朗商店】正在处理商店选购与删牌...")
+        """
+        Handle Shop (德朗商店) with Roguelike Economy & Stage Awareness:
+        1. 优先点击商店内【靈光一閃】服务；
+        2. 优先点击【移除卡牌】精简卡组（全流程最高优先级）；
+        3. 经济与节奏控制：
+           - 前半场（本局前 2 个商店 或 删牌 < 2 次）：严格攒钱留给后续【移除卡牌】，绝不乱买任何物品！
+           - 后半场（第 3 个商店起 且 已删牌 >= 2 次）：仅当剩余金币扣除删牌保留金 (150g) 后仍足够，
+             才选购命中高分毕业装备词条 (>=50) 的装备（绝不买卡片）；
+        4. 其余情况立即按 ESC 离开，零卡死、零浪费金币。
+        """
+        logger.info("【德朗商店】正在处理商店经济决策与删牌...")
         if raw_img is None:
             raw_img = self.ctx.capture.capture()
 
+        if self._shop_visit_ticks == 0:
+            self.econ.shops_visited += 1
+            self._save_camp_shop_snap(raw_img, "shop")
         self._shop_visit_ticks += 1
-        if self._shop_visit_ticks > 4:
-            logger.info("【德朗商店】商店停留已达上限，按 ESC 返回营地...")
-            self.ctx.input.tap_action("cancel", delay_after=1.2, label="【商店】ESC离开")
+        if self._shop_visit_ticks > 3:
+            logger.info("【德朗商店】本轮商店处理完毕，按 ESC 返回营地...")
+            self.ctx.input.tap_action("cancel", delay_after=1.0, label="【商店】ESC离开")
             return True
 
         # 1. If orange leave button is visible, click to leave
@@ -1356,37 +1526,32 @@ class NodeDecisionEngine:
         auto_buy = bool(path_cfg.get("shop_auto_buy", True))
         auto_del = bool(path_cfg.get("shop_auto_delete_card", True))
 
-        # 2. Auto-buy high-priority build equipment / target items
-        if auto_buy:
-            bp = resolve_build_preferences(self.config)
-            eq_weights = bp.get("equipment_keywords", {}) if bp.get("enabled", True) else {}
-            high_tier_kws = [kw for kw, w in eq_weights.items() if int(w) >= 40]
-            matched_cards, matched_equips = self.target_mgr.check_matches(state.raw_texts)
-            buy_kws = list(dict.fromkeys(matched_cards + matched_equips + high_tier_kws))
-            for t in targets:
-                txt = getattr(t, "text", "") or ""
-                if t.center_rel[1] < 0.16 or t.center_rel[1] > 0.84:
-                    continue
-                hit_kw = next((kw for kw in buy_kws if kw in txt), None)
-                if hit_kw:
-                    logger.info(f"【商店购买】发现构筑优选物品 [{txt}] (命中 {hit_kw}) -> 点击购买...")
-                    self.ctx.input.click_target(t, delay_after=0.8, label=f"【商店】选中{hit_kw}")
-                    buy_btn = next(
-                        (
-                            b for b in targets
-                            if any(k in (getattr(b, "text", "") or "") for k in ("購買", "购买", "確認", "确认"))
-                            and b.center_rel[1] > 0.65
-                        ),
-                        None,
-                    )
-                    if buy_btn is not None:
-                        self.ctx.input.click_target(buy_btn, delay_after=1.0, label="【商店】确认购买")
-                    else:
-                        self.ctx.input.tap_action("confirm", delay_after=1.0, label="【商店】ENTER购买")
-                    self.target_mgr.mark_acquired(hit_kw)
-                    return True
+        # 读取当前金币（顶部右侧 rx 0.63~0.75, ry 0.06~0.14）
+        cur_gold: Optional[int] = None
+        for t in targets:
+            rx, ry = getattr(t, "center_rel", (0.0, 0.0))
+            if 0.63 <= rx <= 0.76 and 0.06 <= ry <= 0.14:
+                digits = re.sub(r"[^0-9]", "", getattr(t, "text", "") or "")
+                if digits:
+                    cur_gold = int(digits)
+                    break
 
-        # 3. Trigger shop card removal (移除卡牌 / 刪除卡牌) once per visit to slim deck
+        # 2. 优先级 1：商店内【靈光一閃】服务 -> 边际效用最高 (120)，有就先点！
+        epi_btn = next(
+            (
+                t for t in targets
+                if any(k in (getattr(t, "text", "") or "") for k in ("靈光一閃", "灵光一闪", "靈光一", "灵光一"))
+                and 0.16 <= t.center_rel[1] <= 0.88
+            ),
+            None,
+        )
+        if epi_btn is not None and not getattr(self, "_shop_clicked_epiphany", False):
+            self._shop_clicked_epiphany = True
+            logger.info(f"【德朗商店】发现商店【{epi_btn.text}】服务 -> 最高优先级触发灵光一闪！")
+            self.ctx.input.click_target(epi_btn, delay_after=1.2, label="【商店】触发灵光一闪")
+            return True
+
+        # 3. 优先级 2：【移除卡牌】精简卡组（边际效用随删牌次数递减，前中期收益最高）
         if auto_del and not self._shop_deleted_card:
             del_btn = next(
                 (
@@ -1396,9 +1561,50 @@ class NodeDecisionEngine:
                 None,
             )
             if del_btn is not None:
-                self._shop_deleted_card = True
-                logger.info(f"【德朗商店】发现【{del_btn.text}】功能，进入移除基础废卡...")
-                self.ctx.input.click_target(del_btn, delay_after=1.4, label="【商店】进入移除卡牌")
+                if cur_gold is not None and cur_gold < 50:
+                    logger.info(f"【德朗商店】当前金币={cur_gold} 不足以移除卡牌，跳过删牌...")
+                    self._shop_deleted_card = True
+                else:
+                    self._shop_deleted_card = True
+                    self.econ.cards_removed += 1
+                    logger.info(
+                        f"【德朗商店】发现【{del_btn.text}】(金币={cur_gold}, 本局第 {self.econ.cards_removed} 次删牌) -> 优先移除基础废卡..."
+                    )
+                    self.ctx.input.click_target(del_btn, delay_after=1.4, label="【商店】进入移除卡牌")
+                    return True
+
+        # 4. 优先级 3：动态边际效用购装决策（根据当前金币、进度比例、剩余预计商店数与删牌保留金动态决策）
+        if auto_buy:
+            from .economy_planner import evaluate_shop_purchase
+            bp = resolve_build_preferences(self.config)
+            eq_weights = bp.get("equipment_keywords", {}) if bp.get("enabled", True) else {}
+            best_cand = None  # (utility, target, price, txt, reason)
+            for t in targets:
+                txt = getattr(t, "text", "") or ""
+                if t.center_rel[1] < 0.50 or t.center_rel[1] > 0.74:
+                    continue
+                if any(card_w in txt for card_w in ("技能", "攻擊", "攻擎", "強化", "强化", "卡牌", "卡片", "記憶", "偽裝")):
+                    continue
+                eq_score, eq_hits = TargetManager.score_text_keywords(txt, eq_weights)
+                if eq_score <= 0:
+                    continue
+                slot_price = 200
+                for pt in targets:
+                    if abs(pt.center_rel[0] - t.center_rel[0]) <= 0.12 and 0.74 <= pt.center_rel[1] <= 0.84:
+                        nums = re.findall(r"\d+", getattr(pt, "text", "") or "")
+                        if nums:
+                            slot_price = int(nums[-1])
+                            break
+                should_buy, util, why = evaluate_shop_purchase(self.econ, cur_gold, slot_price, eq_score)
+                if should_buy and (best_cand is None or util > best_cand[0]):
+                    best_cand = (util, t, slot_price, txt, why, eq_hits)
+                else:
+                    logger.info(f"【德朗商店 -> 经济算法】评估 [{txt}] (价={slot_price}g, 词条={eq_hits}) -> 不买: {why}")
+
+            if best_cand is not None:
+                util, t, slot_price, txt, why, eq_hits = best_cand
+                logger.info(f"【德朗商店 -> 经济算法决策】选定购买 [{txt}] ({eq_hits}, 价={slot_price}g) | {why}")
+                self.ctx.input.click_target(t, delay_after=0.9, label=f"【商店】购装{txt[:8]}")
                 return True
 
         # 4. Leave shop cleanly back to campfire
@@ -1415,10 +1621,59 @@ class NodeDecisionEngine:
             self.ctx.input.tap_action("cancel", delay_after=1.4, label="【商店】ESC离开")
         return True
 
+    @staticmethod
+    def detect_camp_epiphany_bubble(raw_img: Optional[np.ndarray]) -> list[tuple[float, float, float]]:
+        """
+        检测篝火安全区角色头顶的【靈光一閃】金色发光卡牌气泡（无文字，纯视觉特效）。
+        返回按面积降序排列的 [(cx_rel, cy_rel, area_ratio), ...]。
+        """
+        if raw_img is None or raw_img.size == 0:
+            return []
+        h, w = raw_img.shape[:2]
+        hsv = cv2.cvtColor(raw_img, cv2.COLOR_BGR2HSV)
+        # 金黄色发光气泡：高饱和 + 高亮度金黄区
+        gmask = cv2.inRange(hsv, (15, 130, 200), (36, 255, 255))
+        # 限定在角色气泡悬浮带 (rx: 0.22~0.78, ry: 0.20~0.56)，避开顶部栏与底部篝火火焰
+        roi_mask = np.zeros_like(gmask)
+        roi_mask[int(h * 0.20):int(h * 0.56), int(w * 0.22):int(w * 0.78)] = 255
+        gmask = cv2.bitwise_and(gmask, roi_mask)
+
+        k_sz = max(5, int(w * 0.008))
+        kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (k_sz, k_sz))
+        closed = cv2.morphologyEx(gmask, cv2.MORPH_CLOSE, kernel)
+        cnts, _ = cv2.findContours(closed, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+
+        total_px = float(w * h)
+        # 实测 2560x1600 下真实金色灵光气泡面积为 14,500~26,000 px (0.0035~0.0064)，角色金发仅 2,500~4,000 px
+        min_area = total_px * 0.0022
+        max_area = total_px * 0.025
+        cands: list[tuple[float, float, float]] = []
+        for c in cnts:
+            area = cv2.contourArea(c)
+            if area < min_area or area > max_area:
+                continue
+            x, y, bw, bh = cv2.boundingRect(c)
+            aspect = bw / max(1, bh)
+            if not (0.55 <= aspect <= 1.55):
+                continue
+            cx = (x + bw * 0.5) / w
+            cy = (y + bh * 0.5) / h
+            # 排除中央篝火顶部火苗
+            if 0.43 <= cx <= 0.57 and cy > 0.48:
+                continue
+            sub = hsv[y:y + bh, x:x + bw]
+            bright_ratio = float((sub[:, :, 2] >= 240).mean())
+            if bright_ratio < 0.15:
+                continue
+            cands.append((cx, cy, area / total_px))
+        cands.sort(key=lambda item: item[2], reverse=True)
+        return cands
+
     def handle_camp(self, state: GameState, raw_img: Optional[np.ndarray] = None) -> bool:
         """
         Handle Camp/Safe Area (篝火区):
         0. If inside 德朗商店 shelf/service screen -> delegate to handle_shop.
+        0.5. If glowing golden Epiphany bubble (靈光一閃) floats above a chibi hero -> click it FIRST (free, high value!).
         1. If camp hub has 德朗商店 and not yet visited this camp -> enter shop first (free, does not consume camp action!).
         2. If orange [▷ 離開] button is present (rest already applied): click to leave and reset camp flags!
         3. If confirmation dialog is visible (HP恢復 / 取消 / 確認): click orange [確認] at (0.660, 0.670)
@@ -1427,36 +1682,80 @@ class NodeDecisionEngine:
         logger.info("【篝火区】处理安全区域功能与休息...")
         if raw_img is None:
             raw_img = self.ctx.capture.capture()
+        self._save_camp_shop_snap(raw_img, "camp")
 
         text_corpus = " ".join(state.raw_texts)
 
+        # 0a. 拦截误触打开的「訓練」(50g 买3选1中立卡，且提示「不會退還」) -> 立刻按 ESC 取消，绝不浪费 50g 买中立卡污染卡组！
+        if any(w in text_corpus for w in ("3張中立卡牌", "3张中立卡牌", "不會退還", "不会退还", "中立卡牌中選擇")) and any(w in text_corpus for w in ("取消", "訓練", "訓鍊", "训练")):
+            logger.info("【篝火区】检测到「訓練 (50g 中立卡)」弹窗 -> 绝不浪费金币买中立卡，按 ESC 取消！")
+            self.ctx.input.tap_action("cancel", delay_after=1.0, label="【营地】取消訓練(ESC)")
+            return True
+
         # 0. Inside 德朗商店 (no camp "休息" / "安全區域" prompts, has shop purchase/remove UI)
-        is_camp_hub = any(w in text_corpus for w in ("休息", "安全區域", "安全区", "使用商店並不會消耗次數", "使用商店并不会消耗次数"))
+        is_camp_hub = any(w in text_corpus for w in ("休息", "体息", "安全區域", "安全区", "使用商店並不會消耗次數", "使用商店并不会消耗次数", "冥想", "訓練", "訓鍊"))
         is_inside_shop = (not is_camp_hub) and any(
             w in text_corpus for w in ("德朗商店", "購買", "购买", "移除卡牌", "卡牌移除", "卡片移除", "商品")
         )
         if is_inside_shop:
             return self.handle_shop(state, raw_img=raw_img)
 
+        is_confirm_dialog = any(w in text_corpus for w in ["HP恢復", "HP恢复", "壓力恢復", "压力恢复", "取消"])
+
+        # 0.5 最高优先级：检测角色头顶【靈光一閃】金色发光气泡（免费且不耗休息次数，甚至休息完后仍可点！）
+        if is_camp_hub and not is_confirm_dialog and getattr(self, "_camp_epiphany_clicks", 0) < 2:
+            epi_bubbles = self.detect_camp_epiphany_bubble(raw_img)
+            if epi_bubbles:
+                cx, cy, area_r = epi_bubbles[0]
+                self._camp_epiphany_clicks = getattr(self, "_camp_epiphany_clicks", 0) + 1
+                rl_note = ""
+                try:
+                    from ..rl.macro_advisor import RL_MACRO_ADVISOR
+                    from ..data_ops.sample_logger import SAMPLE_LOGGER
+                    adv = RL_MACRO_ADVISOR.advise_camp_action(
+                        hp_ratio=getattr(state, "hp_ratio", None),
+                        has_epiphany_bubble=True,
+                        progress_ratio=self.econ.progress_ratio,
+                    )
+                    if adv is not None:
+                        rl_note = f" | {adv[2]}"
+                        SAMPLE_LOGGER.log_event("rl_camp_decision", {
+                            "action": "epiphany",
+                            "rl_rec": adv[0],
+                            "rl_prob": adv[1],
+                            "has_bubble": True,
+                        })
+                except Exception:
+                    pass
+                logger.info(
+                    f"【篝火区 -> 靈光一閃】检测到角色头顶金色灵光气泡 (坐标: {cx:.3f}, {cy:.3f}, 面积比={area_r:.4f}) -> "
+                    f"最高优先级点击触发灵光一闪 (第 {self._camp_epiphany_clicks} 次){rl_note}！"
+                )
+                self.ctx.input.click_rel(cx, cy, delay_after=1.5, label="【营地】触发角色灵光一闪气泡")
+                return True
+
         # 1. Step 3: Check if already finished rest and orange [▷ 離開] button is visible
         if self.check_and_click_leave_button(raw_img):
             self._camp_shop_visited = False
+            self._camp_epiphany_clicks = 0
             self._shop_visit_ticks = 0
             self._shop_deleted_card = False
+            self._shop_clicked_epiphany = False
             logger.info("【篝火区】已顺利离开篝火区，返回路线地图！")
             return True
 
         # Check if rest was already consumed / unavailable: click bottom-right to leave
         if any(w in text_corpus for w in ["無法使用", "无法使用", "自前无法使用", "目前無法使用"]):
             self._camp_shop_visited = False
+            self._camp_epiphany_clicks = 0
             self._shop_visit_ticks = 0
             self._shop_deleted_card = False
+            self._shop_clicked_epiphany = False
             logger.info("【篝火区】免费休息已使用完毕，点击右下角离开营地/商店 (坐标: 0.885, 0.915)...")
             self.ctx.input.click_area_rel(0.84, 0.88, 0.94, 0.95, delay_after=1.8, label="【营地】离开")
             return True
 
         # 2. Step 2: Check if confirmation dialog is visible
-        is_confirm_dialog = any(w in text_corpus for w in ["HP恢復", "HP恢复", "壓力恢復", "压力恢复", "取消", "自前无法使用", "目前無法使用"])
         if is_confirm_dialog:
             logger.info("【篝火区】检测到休息确认弹窗，点击右侧橙色【確認】按钮 (坐标: 0.660, 0.670)...")
             self.ctx.input.click_area_rel(0.55, 0.63, 0.77, 0.71, delay_after=1.5, label="【营地】确认休息")
@@ -1469,6 +1768,7 @@ class NodeDecisionEngine:
             self._camp_shop_visited = True
             self._shop_visit_ticks = 0
             self._shop_deleted_card = False
+            self._shop_clicked_epiphany = False
             targets = self._ocr_targets(raw_img, state)
             shop_t = next((t for t in targets if ("德朗商店" in (getattr(t, "text", "") or "") or "商店" in (getattr(t, "text", "") or "")) and t.center_rel[1] < 0.35), None)
             logger.info("【篝火区 -> 德朗商店】检测到营地自带免费商店入口 -> 先进入德朗商店选购装备/移除废卡...")
@@ -1476,13 +1776,6 @@ class NodeDecisionEngine:
                 self.ctx.input.click_target(shop_t, delay_after=1.6, label="【营地】进入德朗商店(OCR)")
             else:
                 self.ctx.input.click_rel(0.360, 0.175, delay_after=1.6, label="【营地】进入德朗商店")
-            return True
-            self.ctx.input.click_area_rel(0.61, 0.63, 0.71, 0.71, delay_after=1.5, label="【营地】确认休息")
-            time.sleep(0.5)
-            # Recheck if leave button appeared immediately
-            after_img = self.ctx.capture.capture()
-            if self.check_and_click_leave_button(after_img):
-                return True
             return True
 
         # 3. Step 1: In main camp screen, click the Free Rest option [休息 (免費)]

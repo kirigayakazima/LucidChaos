@@ -38,3 +38,6 @@ test_bg_cap.png
 *.swo
 Thumbs.db
 Desktop.ini
+
+# Runtime collected decision samples & deduplicated node gallery
+lucid_chaos/data/
