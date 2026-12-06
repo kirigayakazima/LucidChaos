@@ -140,6 +140,7 @@ class ChaosOrchestrator:
         self._in_active_run = False
         self._run_finishing = False
         self._outer_hub_streak = 0
+        self._last_route_name: str = ""
         if self.mode in ("galaxy_disaster", "system_zero", "labyrinth"):
             mode_desc = "非循环模式(单局)" if self.run_mode == "single" else (
                 f"循环模式(上限 {self._target_runs} 局)" if self._target_runs > 0 else "循环模式(不限局数)"
@@ -225,8 +226,8 @@ class ChaosOrchestrator:
             self._last_logged_screen = screen_name
             self._last_log_time = now
 
-        # Watchdog Health Check
-        if not self.watchdog.check(game_state):
+        # Watchdog Health Check (authoritative SceneRouter route preferred over 1% legacy screen)
+        if not self.watchdog.check(game_state, route_name=self._last_route_name):
             return
 
         # Execution Routing based on Mode
@@ -261,6 +262,33 @@ class ChaosOrchestrator:
             # 清空上一帧残留的 last_action，避免战斗观战/黑屏静默等待期间把战前旧动作误算成"连续重复 10 次"
             self.ctx.input.last_action = ""
             self.story_pusher.step(game_state)
+            if getattr(self.ctx, "overlay", None) is not None and not getattr(self.ctx.input, "last_action", ""):
+                try:
+                    from ..core.yolo_vision import YOLO_VISION
+                    if YOLO_VISION.is_det_ready:
+                        ih, iw = img.shape[:2]
+                        y_boxes = YOLO_VISION.detect_ui(img, conf_thres=0.45)[:6]
+                        if y_boxes:
+                            ov_boxes = [
+                                {
+                                    "bbox": (
+                                        int(b.x1 * iw),
+                                        int(b.y1 * ih),
+                                        max(8, int((b.x2 - b.x1) * iw)),
+                                        max(8, int((b.y2 - b.y1) * ih)),
+                                    ),
+                                    "color": "#00E5FF" if b.cls_name != "confirm_btn" else "#FF9100",
+                                    "width": 2,
+                                }
+                                for b in y_boxes
+                            ]
+                            self.ctx.overlay.show_boxes(ov_boxes, duration=1.0)
+                except Exception:  # noqa: BLE001
+                    pass
+            r_obj = getattr(game_state, "route", None)
+            if r_obj is not None and getattr(r_obj, "name", "UNKNOWN") != "UNKNOWN":
+                self._last_route_name = r_obj.name
+                self.watchdog.sync_route(game_state)
             self._update_run_control_after(game_state)
         else:
             if self._check_run_control_before(game_state):

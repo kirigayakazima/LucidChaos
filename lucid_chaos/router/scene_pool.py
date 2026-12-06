@@ -47,9 +47,11 @@ class ScenePoolClassifier:
         self._last_stable_time = 0.0
 
     def classify(self, img_bgr: np.ndarray, text_corpus: str, ocr_targets: list,
-                 exclude_scenes: Optional[set] = None) -> SceneResult:
+                 exclude_scenes: Optional[set] = None,
+                 yolo_boxes: Optional[list] = None) -> SceneResult:
         """
-        Run registered multi-modal scene evaluators across the pool and return the winner.
+        Run registered multi-modal scene evaluators across the pool (fused with YOLO layout boxes & cls)
+        and return the winner.
         """
         if img_bgr is None or img_bgr.size == 0:
             return SceneResult(scene=SceneType.UNKNOWN, confidence=0.0)
@@ -74,13 +76,72 @@ class ScenePoolClassifier:
             (SceneType.TREATMENT_CENTER, SceneEvaluators.eval_treatment_center),
         ]
 
-        scored: List[Tuple[SceneType, float, Dict[str, Any]]] = []
-        scores_map: Dict[str, float] = {}
+        yolo_probs: Dict[str, float] = {}
+        try:
+            from ..core.yolo_vision import YOLO_VISION
+            pred = YOLO_VISION.predict_scene(img_bgr)
+            if pred is not None:
+                yolo_probs = dict(pred.top3)
+            if yolo_boxes is None and YOLO_VISION.is_det_ready:
+                yolo_boxes = YOLO_VISION.detect_ui(img_bgr, conf_thres=0.40)
+        except Exception:  # noqa: BLE001
+            pass
 
+        boxes = yolo_boxes or []
+        n_hero_rows = sum(1 for b in boxes if getattr(b, "cls_name", "") == "hero_assign_row" and getattr(b, "conf", 0.0) >= 0.55)
+        has_card_choices = any(getattr(b, "cls_name", "") == "card_choice" and getattr(b, "conf", 0.0) >= 0.50 for b in boxes)
+        has_camp_boxes = any(
+            (getattr(b, "cls_name", "") == "camp_action_btn" and getattr(b, "conf", 0.0) >= 0.65)
+            or (getattr(b, "cls_name", "") == "shop_service_item" and getattr(b, "conf", 0.0) >= 0.60)
+            for b in boxes
+        )
+        has_event_opts = any(getattr(b, "cls_name", "") == "event_option" and getattr(b, "conf", 0.0) >= 0.55 for b in boxes)
+
+        box_boosts: Dict[SceneType, float] = {}
+        if n_hero_rows >= 2:
+            box_boosts[SceneType.EQUIP_ASSIGN] = 22.0
+        elif has_card_choices:
+            box_boosts[SceneType.EPIPHANY_CARDS] = 22.0
+        if has_camp_boxes:
+            box_boosts[SceneType.CAMP_SHOP] = 22.0
+        if has_event_opts:
+            box_boosts[SceneType.EVENT_CHOICE] = 18.0
+
+        raw_results: List[Tuple[SceneType, float, Dict[str, Any]]] = []
         for scene_type, eval_fn in candidates:
             if exclude_scenes and scene_type in exclude_scenes:
                 continue
             score, det = eval_fn(img_bgr, text_corpus, ocr_targets)
+            raw_results.append((scene_type, score, det))
+
+        max_rule_score = max((s for _, s, _ in raw_results), default=0.0)
+        rescue_allow = {
+            SceneType.BATTLE,
+            SceneType.CAMP_SHOP,
+            SceneType.EQUIP_ASSIGN,
+            SceneType.EPIPHANY_CARDS,
+            SceneType.EVENT_CHOICE,
+            SceneType.ROGUELIKE_MAP,
+            SceneType.SETTLEMENT_LOOT,
+            SceneType.STAGE_MAP,
+        }
+
+        scored: List[Tuple[SceneType, float, Dict[str, Any]]] = []
+        scores_map: Dict[str, float] = {}
+
+        for scene_type, score, det in raw_results:
+            if "veto" not in det:
+                b_boost = box_boosts.get(scene_type, 0.0)
+                if b_boost > 0.0 and score > 0.0:
+                    score = min(100.0, score + b_boost)
+                    det["yolo_box_boost"] = b_boost
+                yp = yolo_probs.get(scene_type.name, 0.0)
+                if score > 0.0 and yp >= 0.50:
+                    score = min(100.0, score + 20.0 * yp)
+                    det["yolo_prob"] = round(yp, 3)
+                elif max_rule_score < self.min_threshold and scene_type in rescue_allow and yp >= 0.85:
+                    score = round(min(68.0, yp * 72.0), 1)
+                    det["yolo_rescue"] = round(yp, 3)
             scored.append((scene_type, score, det))
             scores_map[scene_type.value] = round(score, 1)
 

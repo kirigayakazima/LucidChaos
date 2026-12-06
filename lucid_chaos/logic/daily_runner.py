@@ -19,6 +19,7 @@ import numpy as np
 import win32con
 
 from ..core.frame import FrameContext
+from ..core.keys import KEYS
 from ..state.screen_state import ScreenState
 from .battle_manager import BattleManager
 
@@ -529,9 +530,9 @@ class DailyTaskRunner:
         if self._is_ark_city_hub(corpus):
             return True
         if self._is_lobby(corpus):
-            logger.info("【一键清日常】在大厅界面，按键 5 / 点击进入【方舟都市】...")
-            self.ctx.input.send_key(0x35, delay_after=0.6, label="【日常】按键5进入方舟都市")
-            self.ctx.input.click_rel(0.882, 0.521, delay_after=1.6, label="【日常】点击方舟都市")
+            logger.info("【一键清日常】在大厅界面，优先按快捷键 5 进入【方舟都市】...")
+            if not self.ctx.input.send_key(KEYS["5"], delay_after=1.6, label="【日常】按键5进入方舟都市"):
+                self.ctx.input.click_rel(0.882, 0.521, delay_after=1.6, label="【日常】点击方舟都市")
             return False
         if not corpus.strip():
             # Lobby screensaver idle state
@@ -867,9 +868,9 @@ class DailyTaskRunner:
                 logger.info(f"【清体力】大厅检测到体力 {stam[0]}/{stam[1]} < {cost}，直接跳过清体力阶段...")
                 self._advance_to_next_enabled_phase()
                 return True
-            logger.info("【清体力】在大厅界面，按 3 / 点击进入【模擬】...")
-            self.ctx.input.send_key(0x33, delay_after=0.6, label="【清体力】按3进入模擬")
-            self.ctx.input.click_rel(0.899, 0.368, delay_after=1.6, label="【清体力】点击模擬")
+            logger.info("【清体力】在大厅界面，优先按快捷键 3 进入【模擬】...")
+            if not self.ctx.input.send_key(KEYS["3"], delay_after=1.6, label="【清体力】按3进入模擬"):
+                self.ctx.input.click_rel(0.899, 0.368, delay_after=1.6, label="【清体力】点击模擬")
             return True
 
         if not corpus.strip():
@@ -911,12 +912,14 @@ class DailyTaskRunner:
         # 在大厅依序打开 F3 -> F2
         if self._is_lobby(corpus):
             if not self._claim_f3_done:
-                logger.info("【日常领奖】在大厅点击右上角 F3【當日行程】...")
-                self.ctx.input.click_rel(0.898, 0.095, delay_after=1.5, label="【大厅】打开F3當日行程")
+                logger.info("【日常领奖】在大厅按 F3 打开【當日行程】...")
+                if not self.ctx.input.send_key(KEYS["F3"], delay_after=1.5, label="【大厅】按F3打开當日行程"):
+                    self.ctx.input.click_rel(0.898, 0.095, delay_after=1.5, label="【大厅】打开F3當日行程")
                 return True
             if not self._claim_f2_done:
-                logger.info("【日常领奖】在大厅点击右上角 F2【阿爾基亞補給通行證】...")
-                self.ctx.input.click_rel(0.838, 0.095, delay_after=1.5, label="【大厅】打开F2通行證")
+                logger.info("【日常领奖】在大厅按 F2 打开【阿爾基亞補給通行證】...")
+                if not self.ctx.input.send_key(KEYS["F2"], delay_after=1.5, label="【大厅】按F2打开通行證"):
+                    self.ctx.input.click_rel(0.838, 0.095, delay_after=1.5, label="【大厅】打开F2通行證")
                 return True
             self._advance_to_next_enabled_phase()
             return True

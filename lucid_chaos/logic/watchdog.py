@@ -28,30 +28,63 @@ class Watchdog:
         self.stagnant_frames = 0
         self.recovery_count = 0
         self.max_recovery = 3
+        self._last_recovery_ts: float = 0.0
 
-        # State timeout limits (seconds)
+        # State timeout limits (seconds) covering both legacy ScreenState & SceneType names
         self.state_timeouts = {
             "BATTLE": 360.0,
-            "SHOP": 25.0,
-            "CAMP": 20.0,
-            "EVENT": 30.0,
-            "MAP_NAVIGATION": 20.0,
-            "OPENING_REROLL": 45.0
+            "CAMP_SHOP": 45.0,
+            "SHOP": 45.0,
+            "CAMP": 45.0,
+            "EVENT": 45.0,
+            "MAP_NAVIGATION": 40.0,
+            "ROGUELIKE_MAP": 40.0,
+            "EPIPHANY_CARDS": 45.0,
+            "EPIPHANY_HERO": 45.0,
+            "EQUIP_ASSIGN": 45.0,
+            "OPENING_REROLL": 60.0,
         }
 
-    def check(self, state: GameState) -> bool:
+    def _resolve_state_name(self, state: GameState, route_name: str = "") -> str:
+        route_obj = getattr(state, "route", None)
+        eff_route = getattr(route_obj, "name", "") or route_name
+        if eff_route and eff_route != "UNKNOWN":
+            return eff_route
+        if getattr(state, "confidence", 0.0) >= 0.45:
+            return state.screen.name
+        return "UNKNOWN"
+
+    def sync_route(self, state: GameState) -> None:
+        """Align Watchdog timer & clear stale recovery counter upon authoritative SceneRouter transitions."""
+        route_obj = getattr(state, "route", None)
+        if route_obj is None:
+            return
+        rname = getattr(route_obj, "name", "UNKNOWN")
+        if not rname or rname == "UNKNOWN":
+            return
+        now = time.time()
+        if rname != self.last_state_name:
+            self.last_state_name = rname
+            self.last_state_time = now
+            self.stagnant_frames = 0
+            if self.recovery_count > 0 and (now - self._last_recovery_ts) >= 10.0:
+                self.recovery_count = 0
+
+    def check(self, state: GameState, route_name: str = "") -> bool:
         """
         Check health of current state.
         Returns True if normal, False if anomaly detected and recovery triggered.
         """
         current_time = time.time()
-        state_name = state.screen.name
+        state_name = self._resolve_state_name(state, route_name=route_name)
 
-        # 1. Reset timer on state transition
+        # 1. Reset timer on state transition (and clear recovery_count after >= 10s real progress)
         if state_name != self.last_state_name:
             self.last_state_name = state_name
             self.last_state_time = current_time
             self.stagnant_frames = 0
+            if self.recovery_count > 0 and (current_time - self._last_recovery_ts) >= 10.0:
+                self.recovery_count = 0
             return True
 
         # 2. State Timeout Check
@@ -71,6 +104,7 @@ class Watchdog:
         return True
 
     def _trigger_recovery(self, level: int, reason: str):
+        self._last_recovery_ts = time.time()
         self.recovery_count += 1
         if self.recovery_count > self.max_recovery:
             logger.critical(f"Exceeded max recovery attempts ({self.max_recovery}). Halting script (Level 6 STOP).")

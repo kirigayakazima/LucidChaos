@@ -16,6 +16,7 @@ from typing import Any, Dict, Optional
 import win32con
 
 from ..core.frame import FrameContext
+from ..core.keys import KEYS
 from ..state.screen_state import ScreenState
 from .battle_manager import BattleManager
 from .daily_runner import (
@@ -247,9 +248,9 @@ class MaterialFarmRunner:
                 logger.info(f"【刷材料】大厅检测到体力 {stam[0]}/{stam[1]} < {self.cost}，直接安全停止。")
                 self.is_finished = True
                 return True
-            logger.info("【刷材料】在大厅界面，进入【模擬】...")
-            self.ctx.input.send_key(0x33, delay_after=0.6, label="【刷材料】按3进入模擬")
-            self.ctx.input.click_rel(0.899, 0.368, delay_after=1.6, label="【刷材料】点击模擬")
+            logger.info("【刷材料】在大厅界面，优先按快捷键 3 进入【模擬】...")
+            if not self.ctx.input.send_key(KEYS["3"], delay_after=1.6, label="【刷材料】按3进入模擬"):
+                self.ctx.input.click_rel(0.899, 0.368, delay_after=1.6, label="【刷材料】点击模擬")
             return True
 
         if not corpus.strip():

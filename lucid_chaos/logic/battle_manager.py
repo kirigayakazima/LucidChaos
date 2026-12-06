@@ -446,16 +446,16 @@ class BattleManager:
                 f"【灵光一闪{kind_label}】默认选择第 {slot_num} 号位 (坐标: {cx:.3f}, {cy:.3f})..."
             )
 
-        # 1. 优先发送官方编号快捷键 (键 1/2/3) + 点击对应槽位
-        self.ctx.input.tap_card(slot_num, delay_after=0.3, label=f"【灵光一闪】按键{slot_num}")
-        self.ctx.input.click_area_rel(area[0], area[1], area[2], area[3], delay_after=0.5, label=f"【灵光一闪】第{slot_num}槽位")
-        time.sleep(0.4)
+        # 1. 优先发送官方编号快捷键 (键 1/2/3)，仅在卡住 >= 1 轮时补点槽位
+        self.ctx.input.tap_card(slot_num, times=1, delay_after=0.35, label=f"【灵光一闪】按键{slot_num}")
+        if stuck >= 1:
+            self.ctx.input.click_area_rel(area[0], area[1], area[2], area[3], delay_after=0.45, label=f"【灵光一闪】第{slot_num}槽位")
+        time.sleep(0.3)
 
-        # 2. 点击右下角【確認】按钮 (ENTER / 0.890, 0.930)
-        logger.info(f"【灵光一闪{kind_label}】已选中第 {slot_num} 号位，按 ENTER / 点击【確認】按钮完成选择...")
+        # 2. 按 ENTER 完成选择（仅在快捷键投递失败时回退鼠标）
+        logger.info(f"【灵光一闪{kind_label}】已选中第 {slot_num} 号位，按 ENTER 完成选择...")
         if not self.ctx.input.tap_action("confirm", delay_after=1.2, label=f"【灵光一闪{kind_label}】确认(ENTER)"):
             self.ctx.input.click_area_rel(0.83, 0.88, 0.95, 0.96, delay_after=1.2, label=f"【灵光一闪{kind_label}】确认")
-        self.ctx.input.click_rel(0.890, 0.930, delay_after=1.2, label=f"【灵光一闪{kind_label}】点击确认按钮")
         return True
 
     @classmethod
@@ -504,9 +504,9 @@ class BattleManager:
         1. Send ENTER key to initiate attack sequence (官方快捷键：ENTER 攻擊).
         2. Click center attack button (0.500, 0.825).
         """
-        logger.info("【战斗攻击】检测到屏幕中央「⚔ 攻擊 / [ENTER]」攻击确认按钮 -> 发送 ENTER 并点击攻击按钮发起攻击...")
-        self.ctx.input.tap_action("confirm", delay_after=0.8, label="【战斗】ENTER攻击")
-        self.ctx.input.click_rel(0.500, 0.825, delay_after=1.0, label="【战斗】点击攻擊按钮")
+        logger.info("【战斗攻击】检测到屏幕中央「⚔ 攻擊 / [ENTER]」攻击确认按钮 -> 优先发送 ENTER 发起攻击...")
+        if not self.ctx.input.tap_action("confirm", delay_after=1.0, label="【战斗】ENTER攻击"):
+            self.ctx.input.click_rel(0.500, 0.825, delay_after=1.0, label="【战斗】点击攻擊按钮")
         return True
 
     @classmethod
@@ -623,7 +623,6 @@ class BattleManager:
         logger.info("【战斗选牌】卡牌已选择，按 ENTER 确认（官方快捷键：ENTER 選擇）...")
         if not self.ctx.input.tap_action("confirm", delay_after=1.2, label="【战斗选牌】ENTER确认"):
             self.ctx.input.click_area_rel(0.84, 0.89, 0.95, 0.96, delay_after=1.2, label="【战斗选牌】点击選擇按钮")
-        self.ctx.input.click_rel(0.891, 0.931, delay_after=1.0, label="【战斗选牌】点击橙色選擇")
         return True
 
     @classmethod

@@ -5,6 +5,7 @@ datas = [
     ('lucid_chaos/templates', 'lucid_chaos/templates'),
     ('lucid_chaos/config.json', 'lucid_chaos'),
     ('lucid_chaos/rl/weights', 'lucid_chaos/rl/weights'),
+    ('lucid_chaos/vision/weights', 'lucid_chaos/vision/weights'),
 ]
 binaries = []
 hiddenimports = [
@@ -24,6 +25,7 @@ hiddenimports = [
     'lucid_chaos.core.text_match',
     'lucid_chaos.core.stuck_guard',
     'lucid_chaos.core.overlay',
+    'lucid_chaos.core.yolo_vision',
     'lucid_chaos.core.sample_logger',
     'lucid_chaos.core.knowledge_collector',
     'lucid_chaos.core.fixture_collector',

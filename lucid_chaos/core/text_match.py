@@ -30,7 +30,7 @@ def text_similarity(s1: str, s2: str) -> float:
     if not s1 or not s2:
         return 0.0
     a, b = normalize(s1), normalize(s2)
-    if a in b or b in a:
+    if a in b:
         return 1.0
     common = set(a) & set(b)
     return len(common) / max(1, len(a))

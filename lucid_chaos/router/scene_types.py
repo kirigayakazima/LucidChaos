@@ -141,22 +141,24 @@ TEXT_LOCK_RULES = (
     # 命运选择界面：`選擇您的命運` / `您的命運` / `選擇命運` / `欲適用的命運` (3选1卡牌，禁绝单字"命運"，避免误伤法典描述)
     ((("選擇您的命運", "选择您的命运", "您的命運", "您的命运", "選擇命運", "选择命运", "欲適用的命運", "欲适用的命运"),), SceneType.EPIPHANY_CARDS,
      "命运选择界面 -> 3选1选牌"),
-    # 灵光一闪选择战斗员：`請選擇欲獲得【靈光一閃】的戰鬥員` / (`靈光一閃` + `欲獲得` / `戰鬥員` / OCR 漂移 `撐欲瘦得` + `的門眞`)
-    ((("請選擇欲獲得【靈光一閃】的戰鬥員", "請選擇欲獲得靈光一閃的戰鬥員", "欲獲得【靈光一閃】的戰鬥員", "欲獲得靈光一閃的戰鬥員", "欲獲得【靈光一閃】", "欲獲得靈光一閃", "欲獲得", "欲获得", "撐欲瘦得", "撑欲瘦得", "欲得", "摆欲得", "暹摆", "暹擺", "選擇欲"),
-      ("靈光一閃", "灵光一闪", "【靈光一閃】", "【灵光一闪】", "靈光", "灵光", "【靈光一】", "靈光一"),
-      ("戰鬥員", "战斗员", "戰鬥", "战斗", "隊員", "队员", "確認", "确认", "ENTER", "門眞", "门真", "的門眞", "的门真", "的眞", "的真", "的围", "的圍", "的戟問", "的戰")), SceneType.EPIPHANY_HERO,
-     "灵光一闪选人 -> 选择欲获得灵光一闪的战斗员并确认"),
-    # 触发灵光一闪/复制卡牌选择：`請選擇1張欲觸發靈光一閃的卡牌` / `請選擇1張欲複製的卡牌`
-    ((("欲觸發靈光一閃", "欲触发灵光一闪", "觸發靈光一閃", "触发灵光一闪", "欲發靈光", "欲发灵光", "欲觸發", "欲触发", "選擇卡牌", "选择卡牌"),
-      ("靈光一閃", "灵光一闪", "靈光", "灵光")), SceneType.EPIPHANY_CARDS,
+    # 触发灵光一闪 / 复制 / 转换卡牌 / 3选1灵光一闪选牌：必须排在 EPIPHANY_HERO 之前，
+    # 防止「請選擇1張欲觸發靈光一閃的卡牌 / 請選擇靈光一閃效果」被 靈光一 + ENTER 劫持进选人界面！
+    ((("欲觸發靈光一閃", "欲触发灵光一闪", "觸發靈光一閃", "触发灵光一闪", "欲發靈光", "欲发灵光", "欲觸發", "欲触发",
+       "選擇卡牌", "选择卡牌", "遥摆卡牌", "欲發靈光一"),
+      ("靈光一閃", "灵光一闪", "靈光", "灵光", "靈光一", "灵光一", "SPACE", "SPACP", "CAPS")), SceneType.EPIPHANY_CARDS,
      "触发灵光一闪选牌 -> 从卡组选择卡牌触发"),
     ((("欲複製的卡牌", "欲复制的卡牌", "欲複製", "欲复制", "欲轉換的卡牌", "欲转换的卡牌", "欲轉換", "欲转换"),
-      ("複製", "复制", "轉換", "转换", "跳過", "跳过", "選擇卡牌", "选择卡牌", "遥摆卡牌", "SPACE", "CAPS")), SceneType.EPIPHANY_CARDS,
+      ("複製", "复制", "轉換", "转换", "跳過", "跳过", "選擇卡牌", "选择卡牌", "遥摆卡牌", "SPACE", "SPACP", "CAPS")), SceneType.EPIPHANY_CARDS,
      "复制/转换卡牌选择 -> 从卡组选择卡牌复制或转换"),
     # 灵光一闪选牌（3选1效果 / 靈光一閃：角色名 / CAPS 查看內容）
     ((("靈光一閃", "灵光一闪", "靈光一", "灵光一", "靈光", "灵光"),
-      ("查看內容", "查看内容", "CAPS", "效果選擇", "效果选择")), SceneType.EPIPHANY_CARDS,
+      ("查看內容", "查看内容", "CAPS", "效果選擇", "效果选择", "靈光一閃效果", "灵光一闪效果")), SceneType.EPIPHANY_CARDS,
      "灵光一闪选牌 -> 3选1效果挑选"),
+    # 灵光一闪选择战斗员：必须命中真实战斗员词条（严禁用泛词 ENTER/確認/暹摆 凑条件），且排除一切卡牌选择画面
+    ((("請選擇欲獲得【靈光一閃】的戰鬥員", "請選擇欲獲得靈光一閃的戰鬥員", "欲獲得【靈光一閃】的戰鬥員", "欲獲得靈光一閃的戰鬥員", "欲獲得【靈光一閃】", "欲獲得靈光一閃", "欲獲得", "欲获得", "撐欲瘦得", "撑欲瘦得", "欲得", "摆欲得"),
+      ("靈光一閃", "灵光一闪", "【靈光一閃】", "【灵光一闪】", "靈光", "灵光", "【靈光一】", "靈光一"),
+      ("戰鬥員", "战斗员", "隊員", "队员", "門眞", "门真", "的門眞", "的门真", "的眞", "的真", "的圍", "的戟問", "的戰")), SceneType.EPIPHANY_HERO,
+     "灵光一闪选人 -> 选择欲获得灵光一闪的战斗员并确认"),
     # 零号系统法典选择：`零號系統` + `法典` + `進入`
     ((("零號系統", "零号系统", "零号系統", "零號系统"), ("法典", "撑法典", "選擇法典", "选择法典", "選撑法典"), ("進入", "进入")), SceneType.CODEX_SELECT,
      "零号系统法典选择 -> 点选目标法典并进入"),
@@ -166,6 +168,11 @@ TEXT_LOCK_RULES = (
     ((("德朗商店", "F5", "特價", "特价", "已購買過", "已购买过", "3/3", "2/3", "1/3"),
       ("剩餘次", "剩余次", "售罄", "售馨", "重新整理", "移除卡牌", "卡牌移除", "離開", "离开")), SceneType.CAMP_SHOP,
      "德朗商店货架 -> 优先灵光一闪/移除废卡/仅购毕业装后 ESC 离开"),
+    # 篝火安全区（德朗商店入口 / 休息 / 冥想 / 訓練 / 安全區域）：
+    # 防止黄昏红砖背景触发 eval_battle 的 boss_pink 抢占路由进入战斗观战死循环
+    ((("安全區域", "安全区", "使用商店", "德朗商店"),
+      ("休息", "体息", "冥想", "訓練", "訓鍊", "免费", "免費")), SceneType.CAMP_SHOP,
+     "篝火安全区 -> 优先灵光气泡/进德朗商店/免费休息"),
     # 零号系统大厅：`零號系統` + `法典` + (`備援協議` / `法典紀錄` / `升級`)
     ((("零號系統", "零号系统", "零号系統", "零號系统"), ("法典",), ("備援協議", "备援协议", "備援協諾", "法典紀錄", "法典纪录", "法典紀", "升級", "升级")), SceneType.SYSTEM_ZERO_LOBBY,
      "零号系统大厅 -> 点击法典图标"),
@@ -214,22 +221,47 @@ TEXT_LOCK_RULES = (
 )
 
 
-def text_locked_scene(text_corpus: str):
+def text_locked_scene(text_corpus: str, yolo_boxes: list = None):
     """
-    L1 文字锁定：命中返回 `(SceneType, 说明)`；未命中返回 None。
+    L1 文字+结构框联合锁定：命中返回 `(SceneType, 说明)`；未命中返回 None。
 
-    调用方应把它当作**最高优先级的场景判据**（先于打分池）。
-    用 `core/text_match.lock_hit` 做模糊 + 组合匹配（OCR 会掉字，不能精确匹配）。
+    调用方应把它当作**最高优先级的场景判据**（先于打分池）；
+    若传入 YOLO 检测框 `yolo_boxes`，则先校验界面版式结构（例如 hero_assign_row / card_choice /
+    camp_action_btn）与文字规则是否一致，防止 OCR 错字把卡组选牌/领奖分配劫持到选人或战斗。
     """
     from ..core.text_match import lock_hit
+    corpus = text_corpus or ""
     # 彻底过滤掉可能残留在 text_corpus 中的 bot 自身调试信息 / 路由标签
     tokens = [
-        t for t in (text_corpus or "").split(" ")
+        t for t in corpus.split(" ")
         if t and "路由" not in t and not (t.startswith("【") and ("分" in t or "%" in t or "％" in t))
     ]
+    boxes = yolo_boxes or []
+    has_hero_assign_rows = sum(1 for b in boxes if getattr(b, "cls_name", "") == "hero_assign_row" and getattr(b, "conf", 0.0) >= 0.55) >= 2
+    has_card_choices = any(getattr(b, "cls_name", "") == "card_choice" and getattr(b, "conf", 0.0) >= 0.50 for b in boxes)
+    has_camp_btns = any(getattr(b, "cls_name", "") == "camp_action_btn" and getattr(b, "conf", 0.0) >= 0.70 for b in boxes)
+
+    hero_disqualifiers = (
+        "卡牌", "卡片", "效果", "長按", "长按", "查看內容", "查看内容",
+        "CAPS", "SPACE", "SPACP", "欲觸發", "欲触发", "欲發靈光", "欲发灵光",
+        "欲複製", "欲复制", "欲轉換", "欲转换", "140pt", "120pt",
+    )
+
     for groups, scene, note in TEXT_LOCK_RULES:
         hits = lock_hit(tokens, groups)
         if hits:
+            if scene == SceneType.EPIPHANY_HERO and (
+                has_card_choices or has_hero_assign_rows or any(w in corpus for w in hero_disqualifiers)
+            ):
+                continue
+            if scene in (SceneType.EPIPHANY_CARDS, SceneType.BATTLE) and has_hero_assign_rows:
+                continue
+            if scene == SceneType.EPIPHANY_CARDS and any(
+                w in corpus for w in ("領取卡牌", "领取卡牌", "欲領取", "欲领取", "摆欲领取")
+            ):
+                continue
+            if scene == SceneType.BATTLE and has_camp_btns:
+                continue
             detail = "、".join(f"{g}≈{got}" for g, got in hits)
             return scene, f"{note}｜命中 {detail}"
     return None

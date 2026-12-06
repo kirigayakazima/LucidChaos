@@ -16,6 +16,7 @@ from typing import Any, Dict, Optional, Tuple
 import cv2
 import numpy as np
 
+from ..core.keys import KEYS
 from .battle_manager import BattleManager
 
 logger = logging.getLogger("HyperspaceRunner")
@@ -295,9 +296,10 @@ class HyperspaceRunner:
             return
 
         # 8. Home Lobby
-        if screen_name == "HOME_LOBBY" or any(k in corpus for k in ["方舟都市", "零號系統", "特務"]):
-            logger.info("【超空间流域】当前在大厅，点击【模擬】...")
-            self.ctx.input.click_rel(0.899, 0.368, delay_after=2.0, label="【超空间流域】点击模擬")
+        if screen_name == "HOME_LOBBY" or any(k in corpus for k in ["方舟都市", "特務"]):
+            logger.info("【超空间流域】当前在大厅，优先按快捷键 3 进入【模擬】...")
+            if not self.ctx.input.send_key(KEYS["3"], delay_after=2.0, label="【超空间流域】按3进入模擬"):
+                self.ctx.input.click_rel(0.899, 0.368, delay_after=2.0, label="【超空间流域】点击模擬")
             return
 
         # 9. In-battle popups & combat (Native AUTO + 2X speed)

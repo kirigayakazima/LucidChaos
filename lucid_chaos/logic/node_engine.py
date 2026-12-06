@@ -23,6 +23,7 @@ from ..router.scene_types import SceneType
 from .target_manager import TargetManager, resolve_build_preferences
 from .action_runner import ActionLadder, Attempt, StuckDetector
 from ..rl.run_state import LIVE_RUN_STATE
+from ..core.keys import KEYS
 
 logger = logging.getLogger("NodeEngine")
 
@@ -374,14 +375,26 @@ class NodeDecisionEngine:
             # 官方快捷键：[F1] 跳過 (0.700, 0.930) / [ENTER] 確認 (0.890, 0.925)
             if skip_neutral and is_neutral_card and stuck_cnt < 3:
                 logger.info("【中立卡跳过】检测到中立卡牌分配，按主人规则跳过不存入战斗员（官方快捷键: [F1] 跳過）...")
-                import win32con
-                self.ctx.input.send_key(win32con.VK_F1, delay_after=1.0, label="【中立卡跳过】跳过(F1)")
-                if not is_shop_buy_preview:
+                self.ctx.input.send_key(KEYS["F1"], delay_after=1.0, label="【中立卡跳过】跳过(F1)")
+                if stuck_cnt >= 1 and not is_shop_buy_preview:
                     self.ctx.input.click_rel(0.700, 0.930, delay_after=1.5, label="【中立卡跳过】点击跳过")
                 return True
 
             row_bounds = [(0.20, 0.40), (0.41, 0.61), (0.62, 0.82)]
             hero_click_ys = [0.290, 0.510, 0.730]
+            confirm_fallback_box = None
+            try:
+                from ..core.yolo_vision import YOLO_VISION
+                if YOLO_VISION.is_det_ready and raw_img is not None:
+                    det_boxes = YOLO_VISION.detect_ui(raw_img, conf_thres=0.45)
+                    yolo_rows = sorted([b for b in det_boxes if b.cls_name == "hero_assign_row"], key=lambda b: b.cy)
+                    if len(yolo_rows) == 3:
+                        hero_click_ys = [float(b.cy) for b in yolo_rows]
+                    conf_cands = [b for b in det_boxes if b.cls_name == "confirm_btn"]
+                    if conf_cands:
+                        confirm_fallback_box = conf_cands[0]
+            except Exception:  # noqa: BLE001
+                pass
             hero_pts = self.parse_hero_pt_caps(targets, row_bounds=row_bounds, x_min=0.35, x_max=1.0)
 
             available_heroes = []
@@ -411,9 +424,9 @@ class NodeDecisionEngine:
             # 若全部角色都受限/达到记忆上限，或卡住 >= 2 轮，直接按 F1 跳过，绝不死磕！
             if not available_heroes or stuck_cnt >= 2:
                 logger.warning(f"【卡牌领奖分配】无可用未满记忆角色 (available={available_heroes}, stuck={stuck_cnt}) -> 按 F1 跳过！")
-                import win32con
-                self.ctx.input.send_key(win32con.VK_F1, delay_after=1.0, label="【卡牌领奖】记忆上限跳过(F1)")
-                self.ctx.input.click_rel(0.700, 0.930, delay_after=1.2, label="【卡牌领奖】点击跳过")
+                self.ctx.input.send_key(KEYS["F1"], delay_after=1.0, label="【卡牌领奖】记忆上限跳过(F1)")
+                if stuck_cnt >= 2:
+                    self.ctx.input.click_rel(0.700, 0.930, delay_after=1.2, label="【卡牌领奖】点击跳过")
                 return True
 
             # 雪上凝結赛季/记忆卡片（如 記憶：約定 / 記憶：怨魁 / [記憶／幕] 等）：
@@ -450,7 +463,14 @@ class NodeDecisionEngine:
             time.sleep(0.4)
             logger.info(f"【卡牌领奖分配】已选中第 {chosen_hero} 战斗员，按 ENTER 确认领取...")
             if not self.ctx.input.tap_action("confirm", delay_after=1.5, label="【卡牌领奖】确认(ENTER)"):
-                self.ctx.input.click_area_rel(0.84, 0.88, 0.95, 0.95, delay_after=1.5, label="【卡牌领奖】确认")
+                if confirm_fallback_box is not None:
+                    self.ctx.input.click_area_rel(
+                        confirm_fallback_box.x1, confirm_fallback_box.y1,
+                        confirm_fallback_box.x2, confirm_fallback_box.y2,
+                        delay_after=1.5, label="【卡牌领奖】确认(YOLO)",
+                    )
+                else:
+                    self.ctx.input.click_area_rel(0.84, 0.88, 0.95, 0.95, delay_after=1.5, label="【卡牌领奖】确认")
             return True
 
         # -------------------------------------------------------------
@@ -509,11 +529,9 @@ class NodeDecisionEngine:
 
         if is_god_hammer_confirm:
             logger.info("【神之锤强化 -> 二次确认】检测到重铸强化效果对比二次确认界面（[決定] / [跳過]），按主人规则执行确认...")
-            # 1. 优先发送官方确认快捷键 (ENTER)
-            self.ctx.input.tap_action("confirm", delay_after=0.6, label="【神之锤】二次确认(ENTER)")
-            # 2. 点击橙色【決定】按钮中心 (0.637, 0.927)
-            self.ctx.input.click_area_rel(0.54, 0.89, 0.74, 0.96, delay_after=1.2, label="【神之锤】点击決定按钮")
-            time.sleep(0.3)
+            if not self.ctx.input.tap_action("confirm", delay_after=1.0, label="【神之锤】二次确认(ENTER)"):
+                self.ctx.input.click_area_rel(0.54, 0.89, 0.74, 0.96, delay_after=1.2, label="【神之锤】点击決定按钮")
+            time.sleep(0.2)
             return True
 
         # -------------------------------------------------------------
@@ -575,13 +593,12 @@ class NodeDecisionEngine:
                                          label=f"【神之锤强化】选择战斗员{target_item['hero']}的{target_item['slot_name']}")
                 time.sleep(0.4)
 
-                logger.info("【神之锤强化】已选中亮起装备，按 ENTER / 点击【確認】(0.890, 0.925) 完成强化...")
+                logger.info("【神之锤强化】已选中亮起装备，按 ENTER 完成强化...")
                 if not self.ctx.input.tap_action("confirm", delay_after=1.5, label="【神之锤强化】确认(ENTER)"):
                     self.ctx.input.click_area_rel(0.84, 0.88, 0.95, 0.95, delay_after=1.5, label="【神之锤强化】点击確認")
-                self.ctx.input.click_rel(0.890, 0.925, delay_after=1.0, label="【神之锤强化】点击橙色確認")
 
                 # 主人 2026/10/11 规则："确认后，会二次确认，依旧确认"
-                # 检查是否立即弹出二次确认界面（若弹出直接点击决定）
+                # 检查是否立即弹出二次确认界面（若弹出直接按 ENTER 确认）
                 time.sleep(0.6)
                 if hasattr(self.ctx, "capture") and self.ctx.capture is not None:
                     after_img = self.ctx.capture.capture()
@@ -591,13 +608,13 @@ class NodeDecisionEngine:
                         hsv_a = cv2.cvtColor(strip_a, cv2.COLOR_BGR2HSV)
                         mask_a = cv2.inRange(hsv_a, np.array([8, 120, 120]), np.array([25, 255, 255]))
                         if np.count_nonzero(mask_a) >= 5000:
-                            logger.info("【神之锤强化】检测到已触发二次确认界面，连贯点击橙色【決定】(0.637, 0.927)...")
-                            self.ctx.input.tap_action("confirm", delay_after=0.5, label="【神之锤】二次确认(ENTER)")
-                            self.ctx.input.click_area_rel(0.54, 0.89, 0.74, 0.96, delay_after=1.2, label="【神之锤】点击決定按钮")
+                            logger.info("【神之锤强化】检测到已触发二次确认界面，按 ENTER 确认【決定】...")
+                            if not self.ctx.input.tap_action("confirm", delay_after=1.0, label="【神之锤】二次确认(ENTER)"):
+                                self.ctx.input.click_area_rel(0.54, 0.89, 0.74, 0.96, delay_after=1.2, label="【神之锤】点击決定按钮")
                 return True
             else:
-                logger.warning("【神之锤强化】未检测到任何亮起的可重铸装备，按 F1 / 点击跳过 (0.700, 0.930)...")
-                if not self.ctx.input.send_key(112, delay_after=1.2, label="【神之锤强化】跳过(F1)"):
+                logger.warning("【神之锤强化】未检测到任何亮起的可重铸装备，按 F1 跳过...")
+                if not self.ctx.input.send_key(KEYS["F1"], delay_after=1.2, label="【神之锤强化】跳过(F1)"):
                     self.ctx.input.click_rel(0.700, 0.930, delay_after=1.2, label="【神之锤强化】点击跳过")
                 return True
 
@@ -865,10 +882,9 @@ class NodeDecisionEngine:
             item_name=",".join(item_hits[:2]) if item_hits else slot_names[target_slot_idx],
             rec_match=(rec_hero == chosen_hero),
         )
-        logger.info(f"【获得装备】已选择目标战斗员，按 ENTER / 点击【確認】完成装备分配 | 【状态机更新】{LIVE_RUN_STATE.summary_str()}")
+        logger.info(f"【获得装备】已选择目标战斗员，按 ENTER 完成装备分配 | 【状态机更新】{LIVE_RUN_STATE.summary_str()}")
         if not self.ctx.input.tap_action("confirm", delay_after=1.2, label="【装备】ENTER确认分配"):
             self.ctx.input.click_area_rel(0.84, 0.88, 0.95, 0.95, delay_after=1.5, label="【装备】确认分配")
-        self.ctx.input.click_rel(0.890, 0.925, delay_after=1.2, label="【装备】点击橙色確認")
         return True
 
     def is_epiphany_hero_screen(self, raw_img: Optional[np.ndarray] = None, state: Optional[GameState] = None) -> bool:
@@ -876,8 +892,27 @@ class NodeDecisionEngine:
         text_corpus = " ".join(state.raw_texts) if state else ""
         if any(k in text_corpus for k in ["零號系統", "零号系统", "零号系統", "選擇法典", "选择法典"]):
             return False
+        # 绝不能劫持任何卡牌选择 / 3选1灵光效果 / 触发灵光一闪选牌界面
+        card_disqualifiers = (
+            "卡牌", "卡片", "效果", "長按", "长按", "查看內容", "查看内容",
+            "CAPS", "SPACE", "SPACP", "欲觸發", "欲触发", "欲發靈光", "欲发灵光",
+            "欲複製", "欲复制", "欲轉換", "欲转换", "140pt", "120pt", "技能", "攻擊", "強化",
+        )
+        if any(k in text_corpus for k in card_disqualifiers):
+            return False
+        try:
+            from ..core.yolo_vision import YOLO_VISION
+            if YOLO_VISION.is_det_ready and raw_img is not None:
+                if any(b.cls_name == "card_choice" and b.conf >= 0.50 for b in YOLO_VISION.detect_ui(raw_img, conf_thres=0.45)):
+                    return False
+        except Exception:  # noqa: BLE001
+            pass
         has_epiphany = any(k in text_corpus for k in ["靈光一閃", "灵光一闪", "靈光", "灵光", "一閃", "一闪", "【靈光一】", "靈光一"])
-        has_hero = any(k in text_corpus for k in ["戰鬥員", "战斗员", "戰鬥", "战斗", "隊員", "队员", "欲獲得", "欲获得", "請選擇", "请选择", "撐欲瘦得", "撑欲瘦得", "門眞", "门真", "的門眞", "的门真", "的眞", "的真", "欲得", "摆欲得", "暹摆", "暹擺", "的围", "的圍", "的戟問"])
+        has_hero = any(k in text_corpus for k in [
+            "戰鬥員", "战斗员", "隊員", "队员", "欲獲得", "欲获得",
+            "撐欲瘦得", "撑欲瘦得", "門眞", "门真", "的門眞", "的门真",
+            "的眞", "的真", "的圍", "的戟問", "的戰",
+        ])
         return has_epiphany and has_hero
 
     def is_epiphany_screen(self, raw_img: Optional[np.ndarray] = None, state: Optional[GameState] = None) -> bool:
@@ -937,6 +972,21 @@ class NodeDecisionEngine:
         for r in rows:
             if not dedup or abs(r['ry'] - dedup[-1]['ry']) > 0.03:
                 dedup.append(r)
+        if len(dedup) < 2:
+            try:
+                from ..core.yolo_vision import YOLO_VISION
+                if YOLO_VISION.is_det_ready:
+                    y_rows = sorted(
+                        [b for b in YOLO_VISION.detect_ui(raw_img, conf_thres=0.40) if b.cls_name == "hero_assign_row"],
+                        key=lambda b: b.cy,
+                    )
+                    if len(y_rows) >= 2:
+                        dedup = [
+                            {"rx": min(0.92, float(b.cx)), "ry": float(b.cy), "text": f"YOLO:{b.conf:.2f}"}
+                            for b in y_rows
+                        ]
+            except Exception:  # noqa: BLE001
+                pass
         return dedup[: self._ASSIGN_ROW_MAX]
 
     def _click_assign_row_then_confirm(self, rows: List[Dict[str, Any]], confirm_rect, tag: str) -> bool:
@@ -1002,13 +1052,9 @@ class NodeDecisionEngine:
             logger.info(
                 f"【灵光一闪·神闪】发现场景中存在「神闪」专属强化卡牌！"
                 f"卡牌 #{god_slot} 带有金色专属包边 (金色得分={god_det['gold']:.0f}, 其余卡均分={god_det.get('other_avg', 0):.0f}) -> "
-                f"最高优先级选定第 {god_slot} 张神闪卡牌 (键盘 {god_slot} 号键)..."
+                f"最高优先级选定第 {god_slot} 张神闪卡牌 (键盘 {god_slot} 号键 + ENTER)..."
             )
-            g_idx = god_slot - 1
-            grx1, grx2 = self._CARD_COLUMNS[g_idx]
-            y1, y2 = self._CARD_Y
-            self.ctx.input.tap_card(god_slot, delay_after=0.25, label=f"【选牌·神闪】按键{god_slot}")
-            self.ctx.input.click_area_rel(grx1, y1, grx2, y2, delay_after=0.3, label=f"【选牌·神闪】第{god_slot}张卡牌")
+            self.ctx.input.tap_card(god_slot, times=1, delay_after=0.25, label=f"【选牌·神闪】按键{god_slot}")
             self.ctx.input.tap_action("confirm", delay_after=0.6, label="【选牌·神闪】确认(ENTER)")
             LIVE_RUN_STATE.record_epiphany(is_god=True, card_name=f"slot{god_slot}")
             return True
@@ -1082,20 +1128,38 @@ class NodeDecisionEngine:
         # 官方快捷键表也写着「使用N號卡牌 / 選擇N號 = 1~9」。按数字键比点列坐标稳得多。
         # 若按键不可用（返回 False）再回退到点击列中心。
         y1, y2 = self._CARD_Y
+        det_card_boxes = []
+        det_confirm_box = None
+        try:
+            from ..core.yolo_vision import YOLO_VISION
+            if YOLO_VISION.is_det_ready and raw_img is not None:
+                d_boxes = YOLO_VISION.detect_ui(raw_img, conf_thres=0.45)
+                det_card_boxes = sorted([b for b in d_boxes if b.cls_name == "card_choice"], key=lambda b: b.cx)
+                c_boxes = [b for b in d_boxes if b.cls_name == "confirm_btn"]
+                if c_boxes:
+                    det_confirm_box = c_boxes[0]
+        except Exception:  # noqa: BLE001
+            pass
+        if len(det_card_boxes) == 3 and idx < 3:
+            b = det_card_boxes[idx]
+            rx1, rx2 = float(b.x1), float(b.x2)
+            y1, y2 = float(b.y1), float(b.y2)
+
         text_corpus = " ".join(state.raw_texts) if state is not None else ""
 
         # -------------------------------------------------------------
         # 针对「請選擇1張欲觸發靈光一閃的卡牌。」/ 竖排列表选卡牌触发灵光一闪：
-        # 特征：出现「欲觸發靈光一閃」/「欲觸發」/ 顶部有「選擇卡牌 SPACE」
-        # 主人规则：当前可看到2张卡，支持滑动浏览；按规则选中卡牌（SPACE/点击）后按 ENTER 确认
+        # 特征：出现「欲觸發靈光一閃」/「欲發靈光一」/ 顶部有「選擇卡牌 SPACE/SPACP」
+        # 主人规则：当前可看到2行卡，支持滑动浏览；单点选中卡牌后按 ENTER 确认（切忌点击后再发 SPACE 反选！）
         # -------------------------------------------------------------
         is_convert_card = any(k in text_corpus for k in ["欲轉換的卡牌", "欲转换的卡牌", "欲轉換", "欲转换"])
         is_copy_card = any(k in text_corpus for k in ["欲複製的卡牌", "欲复制的卡牌", "欲複製", "欲复制"])
         is_trigger_epiphany_card = is_convert_card or is_copy_card or any(k in text_corpus for k in [
             "欲觸發靈光一閃", "欲触发灵光一闪", "觸發靈光一閃", "触发灵光一闪",
-            "欲發靈光", "欲发灵光", "欲觸發", "欲触发"
+            "欲發靈光", "欲发灵光", "欲發靈光一", "欲觸發", "欲触发",
         ]) or (
-            any(k in text_corpus for k in ["選擇卡牌", "选择卡牌", "遥摆卡牌"]) and any(k in text_corpus for k in ["SPACE", "CAPS", "靈光一閃", "灵光一闪"])
+            any(k in text_corpus for k in ["選擇卡牌", "选择卡牌", "遥摆卡牌", "遙擺卡牌"])
+            and any(k in text_corpus for k in ["SPACE", "SPACP", "CAPS", "靈光一閃", "灵光一闪", "靈光一罔", "靈光一"])
         )
 
         if is_convert_card:
@@ -1150,33 +1214,37 @@ class NodeDecisionEngine:
                 if econ is not None:
                     econ.cards_copied += 1
                 LIVE_RUN_STATE.record_card_copy(pick_row, f"row{pick_row + 1}")
-                self.ctx.input.click_rel(0.355, pick_y, delay_after=0.4, label=f"【复制卡牌】第{pick_row + 1}行卡牌")
-                self.ctx.input.send_key(32, delay_after=0.4, label="【复制卡牌】SPACE选择")
-                self.ctx.input.tap_action("confirm", delay_after=1.2, label="【复制卡牌】确认(ENTER)")
+                # 单击选中卡牌即可（绝不点完再按 SPACE 反选！）
+                self.ctx.input.click_rel(0.355, pick_y, delay_after=0.45, label=f"【复制卡牌】第{pick_row + 1}行卡牌")
+                if not self.ctx.input.tap_action("confirm", delay_after=1.2, label="【复制卡牌】确认(ENTER)"):
+                    if det_confirm_box is not None:
+                        self.ctx.input.click_area_rel(det_confirm_box.x1, det_confirm_box.y1, det_confirm_box.x2, det_confirm_box.y2, delay_after=1.2, label="【复制卡牌】点击确认")
                 return True
-            click_x = 0.355
-            card_ys = [0.340, 0.715]
 
-            # 若卡住 2 轮以上，尝试向下滚动/拖拽以露显后续卡牌
-            if stuck_cnt >= 2:
-                logger.warning(f"【{kind_cn}】前两张卡牌未成功推进，向下滚动浏览更多卡牌...")
-                self.ctx.input.drag_rel(click_x, 0.750, click_x, 0.250, delay_after=0.6, label=f"【{kind_cn}】向上拖拽浏览")
+            # 结合 OCR 卡面文字定位第 1/2 行卡牌中心，优先挑第 1 行主C卡牌，若卡住尝试第 2 行或下划
+            targets_tr = self._ocr_targets(raw_img, state)
+            row1_pts = [t.center_rel for t in targets_tr if 0.28 <= t.center_rel[0] <= 0.86 and 0.14 <= t.center_rel[1] < 0.50]
+            row2_pts = [t.center_rel for t in targets_tr if 0.28 <= t.center_rel[0] <= 0.86 and 0.54 <= t.center_rel[1] <= 0.88]
+            row1_center = (float(np.median([p[0] for p in row1_pts])), float(np.median([p[1] for p in row1_pts]))) if row1_pts else (0.355, 0.310)
+            row2_center = (float(np.median([p[0] for p in row2_pts])), float(np.median([p[1] for p in row2_pts]))) if row2_pts else (0.355, 0.700)
+            cand_pts = [row1_center, row2_center]
+
+            if stuck_cnt >= 3:
+                logger.warning(f"【{kind_cn}】多轮选牌未推进 (stuck={stuck_cnt}) -> 下滑查找其它卡牌...")
+                self.ctx.input.drag_rel(0.450, 0.750, 0.450, 0.250, delay_after=0.6, label=f"【{kind_cn}】向上拖拽浏览")
                 time.sleep(0.3)
                 ladder_idx = 0
             else:
-                ladder_idx = ActionLadder.index_for(stuck_cnt, len(card_ys))
+                ladder_idx = ActionLadder.index_for(stuck_cnt, len(cand_pts))
 
-            click_y = card_ys[ladder_idx]
-            logger.info(f"【{kind_cn}】点击选中第 {ladder_idx + 1} 张候选卡牌 (坐标: {click_x:.3f}, {click_y:.3f})，辅以 SPACE 键...")
-            self.ctx.input.click_rel(click_x, click_y, delay_after=0.4, label=f"【{kind_cn}】第{ladder_idx + 1}张卡牌")
-            time.sleep(0.2)
-            self.ctx.input.send_key(32, delay_after=0.4, label=f"【{kind_cn}】SPACE选择")
-            time.sleep(0.3)
-
-            logger.info(f"【{kind_cn}】已选中卡牌，按 ENTER / 点击右下角确认...")
+            click_x, click_y = cand_pts[ladder_idx]
+            logger.info(f"【{kind_cn}】单点选中第 {ladder_idx + 1} 行候选卡牌 (坐标: {click_x:.3f}, {click_y:.3f}) -> 按 ENTER 确认（不按SPACE防反选）...")
+            self.ctx.input.click_rel(click_x, click_y, delay_after=0.45, label=f"【{kind_cn}】第{ladder_idx + 1}张卡牌")
             if not self.ctx.input.tap_action("confirm", delay_after=1.2, label=f"【{kind_cn}】确认(ENTER)"):
-                self.ctx.input.click_area_rel(0.82, 0.85, 0.98, 0.94, delay_after=1.2, label=f"【{kind_cn}】点击确认")
-            self.ctx.input.click_rel(0.895, 0.895, delay_after=1.0, label=f"【{kind_cn}】点击右下角按钮")
+                if det_confirm_box is not None:
+                    self.ctx.input.click_area_rel(det_confirm_box.x1, det_confirm_box.y1, det_confirm_box.x2, det_confirm_box.y2, delay_after=1.2, label=f"【{kind_cn}】点击确认")
+                else:
+                    self.ctx.input.click_area_rel(0.82, 0.85, 0.98, 0.94, delay_after=1.2, label=f"【{kind_cn}】点击确认")
             return True
 
         is_epiphany_3cards = any(k in text_corpus for k in [
@@ -1190,10 +1258,11 @@ class NodeDecisionEngine:
 
         if is_epiphany_3cards:
             # 针对 3选1 灵光一闪效果界面（卡片下方明确标有 ①/②/③ 官方快捷键）：
-            # 键盘按两下编号键（第一下选中、第二下确认），辅以点击卡牌与 ENTER
-            logger.info(f"【灵光一闪选牌】检测到 3选1 效果界面 -> 优先按快捷键 {idx + 1} 极速选定...")
-            self.ctx.input.tap_card(idx + 1, delay_after=0.25, label=f"【选牌】按键{idx + 1}")
-            self.ctx.input.click_area_rel(rx1, y1, rx2, y2, delay_after=0.25, label=f"【选牌】第{idx + 1}张卡牌")
+            # 优先纯键盘（编号键 + ENTER），仅在卡住 >= 1 轮时补点卡牌区域。
+            logger.info(f"【灵光一闪选牌】检测到 3选1 效果界面 -> 优先按快捷键 {idx + 1} + ENTER 极速选定...")
+            self.ctx.input.tap_card(idx + 1, times=1, delay_after=0.25, label=f"【选牌】按键{idx + 1}")
+            if stuck_cnt >= 1:
+                self.ctx.input.click_area_rel(rx1, y1, rx2, y2, delay_after=0.25, label=f"【选牌】第{idx + 1}张卡牌")
             self.ctx.input.tap_action("confirm", delay_after=0.6, label="【选牌】确认(ENTER)")
             LIVE_RUN_STATE.record_epiphany(is_god=False, card_name=f"choice{idx + 1}")
             return True
@@ -1246,16 +1315,16 @@ class NodeDecisionEngine:
                 f"【灵光一闪选人】默认选择第 {slot_num} 号位战斗员 (坐标: {cx:.3f}, {cy:.3f})..."
             )
 
-        # 1. 优先发送官方编号快捷键 (键 1/2/3) + 点击对应角色卡片
-        self.ctx.input.tap_card(slot_num, delay_after=0.3, label=f"【灵光一闪】按键{slot_num}")
-        self.ctx.input.click_area_rel(area[0], area[1], area[2], area[3], delay_after=0.5, label=f"【灵光一闪】第{slot_num}战斗员")
-        time.sleep(0.4)
+        # 1. 优先发送官方编号快捷键 (键 1/2/3)，仅在卡住重试时补点卡片
+        self.ctx.input.tap_card(slot_num, times=1, delay_after=0.35, label=f"【灵光一闪】按键{slot_num}")
+        if stuck >= 1:
+            self.ctx.input.click_area_rel(area[0], area[1], area[2], area[3], delay_after=0.45, label=f"【灵光一闪】第{slot_num}槽位")
+        time.sleep(0.3)
 
-        # 2. 点击右下角【確認】按钮 (ENTER / 0.890, 0.930)
-        logger.info(f"【灵光一闪选人】已选中第 {slot_num} 号位战斗员，按 ENTER / 点击【確認】按钮完成选择...")
+        # 2. 按 ENTER 完成选择（仅在快捷键投递失败时回退鼠标）
+        logger.info(f"【灵光一闪选人】已选中第 {slot_num} 号位战斗员，按 ENTER 完成选择...")
         if not self.ctx.input.tap_action("confirm", delay_after=1.2, label="【灵光一闪】确认战斗员(ENTER)"):
             self.ctx.input.click_area_rel(0.83, 0.88, 0.95, 0.96, delay_after=1.2, label="【灵光一闪】确认战斗员")
-        self.ctx.input.click_rel(0.890, 0.930, delay_after=1.2, label="【灵光一闪】点击确认按钮")
         return True
 
     def _draw_bubble_overlay(self, bubbles: List[Dict[str, Any]]) -> None:
@@ -1686,9 +1755,9 @@ class NodeDecisionEngine:
             any(w in text_corpus for w in ["點擊畫面查看", "點擎書面查看", "点击画面查看"]) and any(w in text_corpus for w in ["結果", "结果"])
         )
         if has_dice_kw:
-            logger.info("【局内事件 -> 掷骰】检测到局内掷骰判定界面 -> 极速按 ENTER 并点击中央骰子...")
-            self.ctx.input.tap_action("confirm", delay_after=0.3, label="【掷骰】ENTER确认")
-            self.ctx.input.click_rel(0.50, 0.46, delay_after=0.6, label="【掷骰】点击中央骰子")
+            logger.info("【局内事件 -> 掷骰】检测到局内掷骰判定界面 -> 优先按 ENTER 掷骰（失败时回退点击）...")
+            if not self.ctx.input.tap_action("confirm", delay_after=0.5, label="【掷骰】ENTER确认"):
+                self.ctx.input.click_rel(0.50, 0.46, delay_after=0.6, label="【掷骰】点击中央骰子")
             return True
 
         # 3.5 Check if treasure chests exist in scene (优先按头顶 F1/F2/F3 官方快捷键，兜底点气泡/箱体)
@@ -1821,7 +1890,7 @@ class NodeDecisionEngine:
             self.ctx.input.click_target(epi_btn, delay_after=1.2, label="【商店】触发灵光一闪")
             return True
 
-        # 3. 优先级 2：【移除卡牌】精简卡组（边际效用随删牌次数递减，前中期收益最高）
+        # 3. 优先级 2：【移除卡牌】精简卡组（全流程最高优先级；官方快捷键 F1）
         if auto_del and not self._shop_deleted_card:
             del_btn = next(
                 (
@@ -1839,9 +1908,10 @@ class NodeDecisionEngine:
                     self.econ.cards_removed += 1
                     LIVE_RUN_STATE.record_card_remove(0, "shop_remove")
                     logger.info(
-                        f"【德朗商店】发现【{del_btn.text}】(金币={cur_gold}, 本局第 {self.econ.cards_removed} 次删牌) | {LIVE_RUN_STATE.summary_str()} -> 优先移除基础废卡..."
+                        f"【德朗商店】发现【{del_btn.text}】(金币={cur_gold}, 本局第 {self.econ.cards_removed} 次删牌) | {LIVE_RUN_STATE.summary_str()} -> 优先按 F1 进入移除卡牌..."
                     )
-                    self.ctx.input.click_target(del_btn, delay_after=1.4, label="【商店】进入移除卡牌")
+                    if not self.ctx.input.send_key(KEYS["F1"], delay_after=1.4, label="【商店】进入移除卡牌(F1)"):
+                        self.ctx.input.click_target(del_btn, delay_after=1.4, label="【商店】进入移除卡牌")
                     return True
 
         # 4. 优先级 3：动态边际效用购装决策（严设商店买卡门禁：仅允许买装备，整列带卡牌特征一律硬拒！）
@@ -1886,11 +1956,13 @@ class NodeDecisionEngine:
 
             if best_cand is not None:
                 util, t, slot_price, txt, why, eq_hits = best_cand
-                logger.info(f"【德朗商店 -> 经济算法决策】选定购买 [{txt}] ({eq_hits}, 价={slot_price}g) | {why}")
-                self.ctx.input.click_target(t, delay_after=0.9, label=f"【商店】购装{txt[:8]}")
+                slot_idx = min(5, max(1, int(t.center_rel[0] * 5.0) + 1))
+                logger.info(f"【德朗商店 -> 经济算法决策】选定购买 [{txt}] ({eq_hits}, 价={slot_price}g, 槽位={slot_idx}) | {why}")
+                if not self.ctx.input.send_key(KEYS[str(slot_idx)], delay_after=0.9, label=f"【商店】购装{txt[:8]}(键{slot_idx})"):
+                    self.ctx.input.click_target(t, delay_after=0.9, label=f"【商店】购装{txt[:8]}")
                 return True
 
-        # 4. Leave shop cleanly back to campfire
+        # 4. Leave shop cleanly back to campfire (官方快捷键 ESC 離開)
         leave_btn = next(
             (
                 t for t in targets
@@ -1898,10 +1970,9 @@ class NodeDecisionEngine:
             ),
             None,
         )
-        if leave_btn is not None:
-            self.ctx.input.click_target(leave_btn, delay_after=1.4, label="【商店】点击离开")
-        else:
-            self.ctx.input.tap_action("cancel", delay_after=1.4, label="【商店】ESC离开")
+        if not self.ctx.input.tap_action("cancel", delay_after=1.4, label="【商店】ESC离开"):
+            if leave_btn is not None:
+                self.ctx.input.click_target(leave_btn, delay_after=1.4, label="【商店】点击离开")
         return True
 
     @staticmethod
@@ -2030,24 +2101,26 @@ class NodeDecisionEngine:
             logger.info("【篝火区】已顺利离开篝火区，返回路线地图！")
             return True
 
-        # Check if rest was already consumed / unavailable: click bottom-right to leave
+        # Check if rest was already consumed / unavailable: press ENTER (▷ 離開) to leave
         if any(w in text_corpus for w in ["無法使用", "无法使用", "自前无法使用", "目前無法使用"]):
             self._camp_shop_visited = False
             self._camp_epiphany_clicks = 0
             self._shop_visit_ticks = 0
             self._shop_deleted_card = False
             self._shop_clicked_epiphany = False
-            logger.info("【篝火区】免费休息已使用完毕，点击右下角离开营地/商店 (坐标: 0.885, 0.915)...")
-            self.ctx.input.click_area_rel(0.84, 0.88, 0.94, 0.95, delay_after=1.8, label="【营地】离开")
+            logger.info("【篝火区】免费休息已使用完毕，按 ENTER 离开营地/商店（官方：ENTER ▷ 離開）...")
+            if not self.ctx.input.tap_action("confirm", delay_after=1.8, label="【营地】离开(ENTER)"):
+                self.ctx.input.click_area_rel(0.84, 0.88, 0.94, 0.95, delay_after=1.8, label="【营地】离开")
             return True
 
-        # 2. Step 2: Check if confirmation dialog is visible
+        # 2. Step 2: Check if confirmation dialog is visible (官方：ENTER 確認 免費)
         if is_confirm_dialog:
-            logger.info("【篝火区】检测到休息确认弹窗，点击右侧橙色【確認】按钮 (坐标: 0.660, 0.670)...")
-            self.ctx.input.click_area_rel(0.55, 0.63, 0.77, 0.71, delay_after=1.5, label="【营地】确认休息")
+            logger.info("【篝火区】检测到休息确认弹窗，优先按 ENTER 确认休息（官方：ENTER 確認）...")
+            if not self.ctx.input.tap_action("confirm", delay_after=1.5, label="【营地】确认休息(ENTER)"):
+                self.ctx.input.click_area_rel(0.55, 0.63, 0.77, 0.71, delay_after=1.5, label="【营地】确认休息")
             return True
 
-        # 2.5 Visit 德朗商店 first if present on this campfire (使用商店並不會消耗次數)
+        # 2.5 Visit 德朗商店 first if present on this campfire (使用商店並不會消耗次數; 官方快捷键 3)
         path_cfg = (self.config or {}).get("path_planning", {}) or {}
         want_shop = bool(path_cfg.get("shop_auto_buy", True) or path_cfg.get("shop_auto_delete_card", True))
         if want_shop and not self._camp_shop_visited and any(k in text_corpus for k in ("德朗商店", "德朗", "使用商店並不會消耗次數", "使用商店并不会消耗次数")):
@@ -2055,17 +2128,18 @@ class NodeDecisionEngine:
             self._shop_visit_ticks = 0
             self._shop_deleted_card = False
             self._shop_clicked_epiphany = False
-            targets = self._ocr_targets(raw_img, state)
-            shop_t = next((t for t in targets if ("德朗商店" in (getattr(t, "text", "") or "") or "商店" in (getattr(t, "text", "") or "")) and t.center_rel[1] < 0.35), None)
-            logger.info("【篝火区 -> 德朗商店】检测到营地自带免费商店入口 -> 先进入德朗商店选购装备/移除废卡...")
-            if shop_t is not None:
-                self.ctx.input.click_target(shop_t, delay_after=1.6, label="【营地】进入德朗商店(OCR)")
-            else:
-                self.ctx.input.click_rel(0.360, 0.175, delay_after=1.6, label="【营地】进入德朗商店")
+            logger.info("【篝火区 -> 德朗商店】检测到营地自带免费商店入口 -> 优先按快捷键 3 进入德朗商店（官方：德朗商店 [3]）...")
+            if not self.ctx.input.send_key(KEYS["3"], delay_after=1.6, label="【营地】进入德朗商店(键3)"):
+                targets = self._ocr_targets(raw_img, state)
+                shop_t = next((t for t in targets if ("德朗商店" in (getattr(t, "text", "") or "") or "商店" in (getattr(t, "text", "") or "")) and t.center_rel[1] < 0.35), None)
+                if shop_t is not None:
+                    self.ctx.input.click_target(shop_t, delay_after=1.6, label="【营地】进入德朗商店(OCR)")
+                else:
+                    self.ctx.input.click_rel(0.360, 0.175, delay_after=1.6, label="【营地】进入德朗商店")
             return True
 
-        # 3. Step 1: In main camp screen, click the Free Rest option [休息 (免費)]
-        logger.info("【篝火区】按规则必须选择免费休息，点击【休息 (免費)】选项 (坐标: 0.334, 0.735)...")
-        # Click the rest icon / button
-        self.ctx.input.click_area_rel(0.28, 0.68, 0.38, 0.78, delay_after=1.2, label="【营地】免费休息")
+        # 3. Step 1: In main camp screen, trigger Free Rest [休息 (免費)] via hotkey 1
+        logger.info("【篝火区】按规则必须选择免费休息，优先按快捷键 1 触发【休息 (免費)】（官方：休息 [1]）...")
+        if not self.ctx.input.send_key(KEYS["1"], delay_after=1.2, label="【营地】免费休息(键1)"):
+            self.ctx.input.click_area_rel(0.28, 0.68, 0.38, 0.78, delay_after=1.2, label="【营地】免费休息")
         return True

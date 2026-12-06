@@ -115,6 +115,16 @@ CASES = [
      "现直接点选左侧/右侧 BOSS 卡牌 (0.360, 0.450) 再按 ENTER 確認"),
     ("shop_buy_card_gate", "shop_buy_card_gate.jpg", "获得装备分配", "【商店门禁】取消买卡", "ok",
      "德朗商店【購買卡牌】预览防误购门禁：绝不能按中立卡跳过的 (0.700, 0.930) 误点橙色購買 -> 必须点击左侧 取消(0.360, 0.890) + ESC"),
+    ("camp_sunset_safe_area", "camp_sunset_safe_area.png", "营地与商店", "【营地】进入德朗商店", "ok",
+     "黄昏红砖背景篝火安全区（曾触发 eval_battle 的 boss_pink=24.3% 抢占路由卡死在战斗观战）：现 L1 锁定 + eval_battle 否决 -> 正确进德朗商店"),
+    ("card_assign_memory_no_skip", "card_assign_memory_no_skip.png", "获得装备分配", "【卡牌领奖】选择第3战斗员", "ok",
+     "雪上记忆卡无跳过分配（記憶：约定）：曾因 text_match 反向子串 卡牌 in 欲複製的卡牌 被 L1 误劫持进灵光一闪选牌卡死 -> 现正确分给3号位辅助保主C"),
+    ("epiphany_trigger_deck_pick", "epiphany_trigger_deck_pick.png", "灵光一闪选牌", "【触发灵光一闪选牌】确认(ENTER)", "ok",
+     "局内触发灵光一闪选牌（請選擇1張欲觸發靈光一閃的卡牌）：曾被 L1 与 is_epiphany_hero_screen 双重劫持进选人界面卡死10轮 -> 现由 YOLO 框+文字联合路由到选牌、单点卡面（去SPACE反选）+ ENTER 确认"),
+    ("card_remove_pt_capped", "card_remove_pt_capped.png", "__ANY__", "【删牌】跳过满pt角色下滑#1", "ok",
+     "德朗商店删牌时 1 号位主C已超记忆上限(160/140pt)：绝不再死循环硬删主C卡触发记忆上限弹窗 -> 必须状态机识别满pt并下滑切到2/3号位"),
+    ("copy_card_hero_select", "copy_card_hero_select.png", "__ANY__", "【卡牌复制】ENTER确认", "ok",
+     "Boss战后複製卡牌选人界面：必须单次按键1(times=1)+ENTER确认并带轮换防卡死"),
 ]
 
 
@@ -163,6 +173,7 @@ class RecordingInput:
 
     def send_key(self, vk, **kw):
         self.calls.append(("send_key", int(vk), None, kw.get("label")))
+        return True
 
     def __getattr__(self, item):
         # 兜底：未来新增的点击方法不会让夹具崩掉，同时把名字记下来便于发现"夹具盲区"
@@ -171,12 +182,6 @@ class RecordingInput:
         def _rec(*a, **k):
             self.calls.append((f"other:{item}", None, None, k.get("label")))
         return _rec
-
-    def send_key(self, vk, **kw):
-        self.calls.append(("send_key", vk, None, kw.get("label")))
-
-    def drag_rel(self, *a, **kw):
-        self.calls.append(("drag_rel", None, None, None))
 
 
 class StubCapture:
@@ -266,6 +271,24 @@ def main(argv):
             if bad_clicks:
                 failed += 1
                 rows.append((name + "_no_buy_click", "FAIL", got_route, f"误触购买区: {bad_clicks}", "ok", "禁止在商店买卡预览点击 (0.700, 0.930)"))
+        if name == "camp_sunset_safe_area":
+            has_k3 = any(c[0] == "send_key" and c[1] == 0x33 for c in ctx.input.calls)
+            has_click = any(c[0].startswith("click_") for c in ctx.input.calls)
+            if not has_k3 or has_click:
+                failed += 1
+                rows.append((name + "_hotkey_first", "FAIL", got_route, f"未纯键盘进入德朗商店: {ctx.input.calls}", "ok", "营地进德朗商店必须优先按 3 键且无多余鼠标点击"))
+        if name == "epiphany_hero_select":
+            has_tap = any(c[0] == "tap_card" for c in ctx.input.calls)
+            has_confirm = any(c[0] == "tap_action" and c[1] == "confirm" for c in ctx.input.calls)
+            has_click = any(c[0].startswith("click_") for c in ctx.input.calls)
+            if not (has_tap and has_confirm) or has_click:
+                failed += 1
+                rows.append((name + "_hotkey_first", "FAIL", got_route, f"未纯键盘完成选人: {ctx.input.calls}", "ok", "灵光一闪选人首次应纯键盘(1/2/3+ENTER)，无多余点击"))
+        if name == "epiphany_trigger_deck_pick":
+            has_space_toggle = any(c[0] == "send_key" and c[1] == 32 for c in ctx.input.calls)
+            if has_space_toggle:
+                failed += 1
+                rows.append((name + "_no_space_toggle", "FAIL", got_route, f"发现单击后再发 SPACE 反选: {ctx.input.calls}", "ok", "触发灵光一闪选牌禁止点击卡牌后再按 SPACE 反选"))
         rows.append((name, "PASS" if ok else "FAIL",
                      got_route + ("" if route_ok else f" (期望 {exp_route})"),
                      got_label + coord + ("" if label_ok else
@@ -277,6 +300,10 @@ def main(argv):
         ("opening_destiny_no_shop_hijack", "洗清罪刑 銘記教誨 移除1张所選卡牌", None),
         ("epiphany_blossom_no_shop_hijack", "綻放蓄勢 強化 除綻放能量以外的自身卡牌發", None),
         ("shop_post_remove_l1", "已購買過該商品 點燃直覺 35 F5 ESC 3/3 免費 剩餘次數：2次 離開", SceneType.CAMP_SHOP),
+        ("camp_safe_area_l1", "德朗商店 50 冥想 80 休息 安全區域 免费 使用商店亚不會消耗次数", SceneType.CAMP_SHOP),
+        ("card_assign_no_copy_hijack", "卡牌 摆欲领取卡牌的闰 20/140pt 等级 60 ENTER", SceneType.EQUIP_ASSIGN),
+        ("trigger_epiphany_no_hero_hijack", "遥摆卡牌 SPACP 暹摆1张欲發靈光一的卡牌。 120/140pt ENTER 靈光一罔", SceneType.EPIPHANY_CARDS),
+        ("epiphany_3choose_effect_no_hero_hijack", "請選擇靈光一閃效果 CAPS 查看內容 1 2 3", SceneType.EPIPHANY_CARDS),
     ]
     for l1_name, corpus, exp_scene in l1_checks:
         got = text_locked_scene(corpus)

@@ -1,0 +1,24 @@
+{
+  "model": "yolo11n",
+  "imgsz": 640,
+  "classes": [
+    "hero_assign_row",
+    "confirm_btn",
+    "cancel_leave_btn",
+    "card_choice",
+    "event_option",
+    "camp_action_btn",
+    "shop_service_item",
+    "interactive_bubble"
+  ],
+  "onnx_output_shape": [
+    1,
+    12,
+    8400
+  ],
+  "map50": 0.9091,
+  "map50_95": 0.7648,
+  "num_train": 163,
+  "num_val": 36,
+  "size_bytes": 10670300
+}

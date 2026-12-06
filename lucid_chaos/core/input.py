@@ -314,16 +314,17 @@ class InputController:
         self.send_key(vk, delay_after=delay_after, label=f"【按键】{slot_1based}号角色技能 (F{slot_1based})")
         return True
 
-    def send_key(self, vk_code: int, delay_after: float = 0.1, hold_ms: int = 50, label: Optional[str] = None):
+    def send_key(self, vk_code: int, delay_after: float = 0.1, hold_ms: int = 50, label: Optional[str] = None) -> bool:
         """
         发送一次按键（**投递到游戏窗口的消息队列，不抢前台、不动真实键盘/光标**）。
 
         lParam 按规范填：重复次数=1 | 扫描码<<16 |（抬起时再置 30/31 位）。
         不少程序（含部分 GLFW/Unity 版本）会校验扫描码，lParam=0 的写法可能被忽略。
+        返回 True 表示消息成功投递。
         """
         self.last_action = f"send_key({vk_code}) {label or ''}".strip()
         if not self.window.is_valid:
-            return
+            return False
         hwnd = self.window.hwnd
         try:
             scan = win32api.MapVirtualKey(vk_code, 0)
@@ -336,9 +337,11 @@ class InputController:
             time.sleep(max(0.01, hold_ms / 1000.0))
             win32gui.PostMessage(hwnd, win32con.WM_KEYUP, vk_code, up)
             self._sleep_after(delay_after)
+            return True
         except Exception as e:
             import logging
             logging.getLogger("Input").error(
                 f"后台按键发送被系统拦截 ({e})。"
                 f"这是因为游戏以管理员权限运行，请确保控制台同样以【管理员身份运行】！"
             )
+            return False

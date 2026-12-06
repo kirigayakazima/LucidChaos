@@ -445,6 +445,23 @@ class SceneEvaluators:
         if any(k in text_corpus for k in ["欲觸發", "欲触发", "欲發靈光", "欲发灵光", "觸發靈光", "触发灵光"]):
             return 0.0, {"veto": "epiphany_trigger_card_screen"}
 
+        # Veto: 篝火安全区 / 德朗商店界面（黄昏红砖建筑落在顶部 ry=0.13..0.20 会误触 boss_pink，
+        # 且安全区右上角 R 图标与左上角队血条同样常亮，必须用营地/商店专属文字硬否决）
+        if not any(k in text_corpus for k in ["結束這回合", "结束这回合", "可用的卡牌", "在手牌中", "連鎖結晶", "连锁结晶"]) and (
+            any(k in text_corpus for k in [
+                "德朗商店", "安全區域", "安全区",
+                "使用商店並不會消耗次數", "使用商店并不会消耗次数", "使用商店",
+                "剩餘次數", "剩余次数", "已購買過", "已购买过",
+            ]) or (
+                any(k in text_corpus for k in ["休息", "体息"])
+                and any(k in text_corpus for k in ["免費", "免费", "無法使用", "无法使用", "HP恢復", "HP恢复", "冥想", "訓練", "訓鍊", "跳過", "跳过"])
+            ) or (
+                any(k in text_corpus for k in ["冥想", "訓練", "訓鍊"])
+                and any(k in text_corpus for k in ["免費", "免费", "休息", "体息", "安全區域", "安全区", "德朗商店"])
+            )
+        ):
+            return 0.0, {"veto": "camp_shop_safe_area"}
+
         return max(0.0, min(100.0, score)), det
 
     # -------------------------------------------------------------

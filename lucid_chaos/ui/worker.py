@@ -43,6 +43,14 @@ SCENE_NAMES_CN = {
     "GALAXY_DISASTER": "银河系灾害",
     "DREAM_MODE": "梦境模式",
     "TREATMENT_CENTER": "治疗中心",
+    "SHOP": "商店/营地",
+    "CAMP": "营地",
+    "EVENT": "局内事件",
+    "MAP_NAVIGATION": "地图导航",
+    "VICTORY_SETTLEMENT": "战后结算",
+    "EPIPHANY_SELECTION": "灵光一闪",
+    "EQUIP_SELECTION": "装备分配",
+    "DIALOG": "剧情对白",
     "DAILY": "一键清日常",
     "MATERIAL_FARM": "刷材料",
     "VIRTUAL_TACTICAL": "虚拟战术模拟",
@@ -124,9 +132,10 @@ class BotWorker(QThread):
                     "loop_count": self._loop_count
                 })
 
-                # Check scene name
-                if hasattr(self._orchestrator, "_last_logged_screen") and self._orchestrator._last_logged_screen:
-                    raw_sc = self._orchestrator._last_logged_screen
+                # Prefer authoritative SceneRouter route over legacy ScreenObserver screen
+                route_sc = getattr(self._orchestrator, "_last_route_name", None)
+                raw_sc = route_sc if (route_sc and route_sc != "UNKNOWN") else getattr(self._orchestrator, "_last_logged_screen", None)
+                if raw_sc:
                     sc_cn = SCENE_NAMES_CN.get(raw_sc, raw_sc)
                     self.scene_changed.emit(sc_cn)
 

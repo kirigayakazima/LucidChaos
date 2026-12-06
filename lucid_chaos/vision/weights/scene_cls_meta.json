@@ -1,0 +1,42 @@
+{
+  "model": "yolo11n-cls-spatial2x3",
+  "imgsz": 384,
+  "input_w": 384,
+  "input_h": 192,
+  "preprocess": "rect",
+  "classes": [
+    "BATTLE",
+    "CAMP_SHOP",
+    "CUTSCENE_DIALOG",
+    "EPIPHANY_CARDS",
+    "EPIPHANY_HERO",
+    "EQUIP_ASSIGN",
+    "EVENT_CHOICE",
+    "GALAXY_DISASTER",
+    "HOME_LOBBY",
+    "ROGUELIKE_MAP",
+    "SETTLEMENT_LOOT",
+    "STAGE_MAP",
+    "TREATMENT_CENTER"
+  ],
+  "val_top1": 0.746,
+  "pt_agree": 1.0,
+  "per_class_acc": {
+    "BATTLE": "8/12",
+    "CAMP_SHOP": "7/9",
+    "CUTSCENE_DIALOG": "0/1",
+    "EPIPHANY_CARDS": "5/7",
+    "EPIPHANY_HERO": "1/2",
+    "EQUIP_ASSIGN": "6/7",
+    "EVENT_CHOICE": "3/6",
+    "GALAXY_DISASTER": "1/1",
+    "HOME_LOBBY": "1/1",
+    "ROGUELIKE_MAP": "3/4",
+    "SETTLEMENT_LOOT": "5/6",
+    "STAGE_MAP": "6/6",
+    "TREATMENT_CENTER": "1/1"
+  },
+  "num_train": 244,
+  "num_val": 63,
+  "size_bytes": 6542576
+}
