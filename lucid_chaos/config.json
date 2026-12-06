@@ -84,8 +84,8 @@
   },
   "build_preferences": {
     "enabled": true,
-    "preset": "rossweisse_flash",
-    "team": ["羅斯薇瑟", "米卡", "奧爾萊亞"],
+    "preset": "auto",
+    "team": ["羅斯薇瑟", "達莉亞", "米卡"],
     "epiphany_keywords": {
       "水之根源": 55,
       "水波": 30,
@@ -165,6 +165,7 @@
   "path_planning": {
     "preference": "adaptive",
     "shop_auto_buy": true,
+    "shop_allow_buy_cards": false,
     "shop_auto_delete_card": true
   },
   "card_reward": {

@@ -10,6 +10,18 @@ logger = logging.getLogger("TargetManager")
 
 # 阵容构筑预设（供 SettingsInterface / NodeDecisionEngine / BattleManager 共用）
 BUILD_PRESETS: Dict[str, Dict[str, Any]] = {
+    "auto": {
+        "label": "智能自動識別配隊（推薦 · 自動讀入當前陣容並合成畢業裝）",
+        "team": ["羅斯薇瑟", "達莉亞", "米卡"],
+    },
+    "custom": {
+        "label": "自定義配隊（按下方自選 3 位隊員自動合成畢業裝）",
+        "team": ["羅斯薇瑟", "達莉亞", "米卡"],
+    },
+    "rossweisse_dahlia_mika": {
+        "label": "羅斯薇瑟 · 達莉亞 · 米卡（雪上正義雙C+回AP）",
+        "team": ["羅斯薇瑟", "達莉亞", "米卡"],
+    },
     "rossweisse_flash": {
         "label": "羅斯薇瑟 · 明滅劍隊 (明滅劍/米卡/奧爾萊亞)",
         "team": ["羅斯薇瑟", "米卡", "奧爾萊亞"],
@@ -77,9 +89,33 @@ BUILD_PRESETS: Dict[str, Dict[str, Any]] = {
 
 
 def resolve_build_preferences(config: Optional[Dict[str, Any]]) -> Dict[str, Any]:
-    """Merge selected BUILD_PRESETS entry with any custom overrides in config['build_preferences']."""
+    """Merge selected BUILD_PRESETS entry (or live auto-detected/custom 41-combatant squad) with config overrides."""
+    from .roster_db import LIVE_ROSTER_DETECTOR, synthesize_team_preferences
+
     bp = (config or {}).get("build_preferences", {}) or {}
-    preset_key = str(bp.get("preset", "rossweisse_flash"))
+    preset_key = str(bp.get("preset", "auto"))
+
+    if preset_key in ("auto", "custom", "rossweisse_dahlia_mika"):
+        if preset_key == "auto":
+            live_team = LIVE_ROSTER_DETECTOR.get_team_names()
+            team_src = live_team if live_team else (bp.get("team") or ["羅斯薇瑟", "達莉亞", "米卡"])
+        elif preset_key == "custom":
+            team_src = bp.get("team") or ["羅斯薇瑟", "達莉亞", "米卡"]
+        else:
+            team_src = ["羅斯薇瑟", "達莉亞", "米卡"]
+        synth = synthesize_team_preferences(list(team_src))
+        merged = {
+            "enabled": bool(bp.get("enabled", True)),
+            "preset": preset_key,
+            "team": synth["team"],
+            "roles": synth["roles"],
+            "epiphany_keywords": dict(synth["epiphany_keywords"]),
+            "equipment_keywords": dict(synth["equipment_keywords"]),
+            "support_equip_keywords": list(synth["support_equip_keywords"]),
+            "dps_equip_keywords": list(synth["dps_equip_keywords"]),
+        }
+        return merged
+
     base = dict(BUILD_PRESETS.get(preset_key, BUILD_PRESETS["rossweisse_flash"]))
     merged = {
         "enabled": bool(bp.get("enabled", True)),

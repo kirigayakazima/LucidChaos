@@ -22,7 +22,7 @@ expected-value / opportunity-cost decision model:
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional, Tuple
 
 
@@ -33,6 +33,10 @@ class RunEconomyState:
     shops_visited: int = 0
     expected_total_shops: int = 3
     cards_removed: int = 0
+    cards_copied: int = 0
+    god_epiphanies: int = 0
+    hero_pts: List[int] = field(default_factory=lambda: [0, 0, 0])
+    pt_cap: int = 140
     target_card_removes: int = 3
     est_remove_cost: int = 120
 
@@ -40,6 +44,10 @@ class RunEconomyState:
         self.nodes_cleared = 0
         self.shops_visited = 0
         self.cards_removed = 0
+        self.cards_copied = 0
+        self.god_epiphanies = 0
+        self.hero_pts = [0, 0, 0]
+        self.pt_cap = 140
 
     @property
     def progress_ratio(self) -> float:

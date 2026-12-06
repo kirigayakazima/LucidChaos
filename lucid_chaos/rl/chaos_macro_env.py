@@ -37,7 +37,12 @@ PHASE_SHOP = 1
 PHASE_EQUIP = 2
 PHASE_CAMP = 3
 PHASE_EVENT = 4
-NUM_PHASES = 5
+PHASE_CARD_HERO = 5
+NUM_PHASES = 6
+
+CARD_OP_REMOVE = 0
+CARD_OP_COPY = 1
+CARD_OP_EPIPHANY = 2
 
 # Unified Action IDs (14 discrete actions, masked by current phase & affordability)
 ACT_MAP_TOP = 0
@@ -116,10 +121,19 @@ class ChaosMacroEnv:
 
         # Deck & Save-Data state
         self.basic_cards = 9          # 3 heroes * 3 basic cards (game floor: >= 2)
+        self.hero_basics = [3, 3, 3]
+        self.hero_epis = [0, 0, 0]
+        self.hero_copies = [0, 0, 0]
+        self.hero_removes = [0, 0, 0]
         self.core_epiphanies = 0      # God/Epiphany upgrades
-        self.neutral_cards = 0        # Bloat / save-pt cost
+        self.god_epiphanies = 0       # God Epiphany count (+20pt each)
+        self.neutral_cards = 0        # Bloat / save-pt cost (+20pt each)
         self.cards_removed = 0
+        self.cards_copied = 0
+        self.hero_pts = [0.0, 0.0, 0.0]
         self.save_pt = 20.0
+        self.pending_card_op = CARD_OP_REMOVE
+        self.return_phase_after_card = PHASE_MAP
 
         # 3 heroes x 3 equipment slots (0=empty, 1..4=tier)
         # Hero 0 = Rossweisse (Main DPS), Hero 1 = Mika (Healer), Hero 2 = Orlea (Sub)
@@ -193,6 +207,20 @@ class ChaosMacroEnv:
     @property
     def remove_cost(self) -> int:
         return 50 + 35 * self.cards_removed
+
+    @staticmethod
+    def _scaling_pt(count: int) -> float:
+        """Chaos Zero Nightmare Faint Memory scaling pt cost per action (0/10/30/50/70)."""
+        return float((0, 10, 30, 50, 70)[min(4, max(0, count))])
+
+    def next_remove_pt(self, hero: int = 0) -> float:
+        return self._scaling_pt(self.hero_removes[hero]) + 20.0
+
+    def next_copy_pt(self, hero: int = 0) -> float:
+        return self._scaling_pt(self.hero_copies[hero]) + 10.0
+
+    def can_spend_pt(self, hero: int, cost: float) -> bool:
+        return self.hero_pts[hero] + cost <= self.SAVE_PT_CAP
 
     def remaining_shops_estimate(self) -> int:
         count = 0
@@ -293,13 +321,22 @@ class ChaosMacroEnv:
             mask[ACT_MAP_BOT] = 1.0
         elif self.phase == PHASE_SHOP:
             mask[ACT_SHOP_LEAVE] = 1.0
-            if self.shop_can_remove and self.basic_cards > 2 and self.gold >= self.remove_cost:
+            if (
+                self.shop_can_remove
+                and self.basic_cards > 2
+                and self.gold >= self.remove_cost
+                and any(self.hero_basics[h] > 0 and self.can_spend_pt(h, self.next_remove_pt(h)) for h in range(3))
+            ):
                 mask[ACT_SHOP_REMOVE] = 1.0
             if self.shop_items[0] is not None and self.gold >= self.shop_items[0].price:
                 mask[ACT_SHOP_BUY_0] = 1.0
             if self.shop_items[1] is not None and self.gold >= self.shop_items[1].price:
                 mask[ACT_SHOP_BUY_1] = 1.0
-            if self.shop_has_epiphany and self.gold >= self.shop_epiphany_cost:
+            if (
+                self.shop_has_epiphany
+                and self.gold >= self.shop_epiphany_cost
+                and any(self.can_spend_pt(h, 20.0) for h in range(3))
+            ):
                 mask[ACT_SHOP_EPIPHANY] = 1.0
         elif self.phase == PHASE_EQUIP:
             mask[ACT_EQUIP_HERO_0] = 1.0
@@ -307,10 +344,10 @@ class ChaosMacroEnv:
             mask[ACT_EQUIP_HERO_2] = 1.0
         elif self.phase == PHASE_CAMP:
             mask[ACT_CAMP_REST] = 1.0
-            if self.gold >= 50:
+            if self.gold >= 50 and self.can_spend_pt(2, 20.0):
                 mask[ACT_CAMP_TRAIN] = 1.0
             mask[ACT_CAMP_LEAVE] = 1.0
-            if self.camp_has_epiphany:
+            if self.camp_has_epiphany and self.can_spend_pt(0, 20.0):
                 mask[ACT_CAMP_EPIPHANY] = 1.0
             if self.gold >= 80:
                 mask[ACT_CAMP_MEDITATE] = 1.0
@@ -318,6 +355,18 @@ class ChaosMacroEnv:
             mask[ACT_EVENT_SAFE] = 1.0
             mask[ACT_EVENT_RISKY] = 1.0
             mask[ACT_EVENT_SKIP] = 1.0
+        elif self.phase == PHASE_CARD_HERO:
+            mask[ACT_CAMP_LEAVE] = 1.0  # Skip (F1)
+            for h in range(3):
+                if self.pending_card_op == CARD_OP_REMOVE:
+                    if self.basic_cards > 2 and self.hero_basics[h] > 0 and self.can_spend_pt(h, self.next_remove_pt(h)):
+                        mask[ACT_EQUIP_HERO_0 + h] = 1.0
+                elif self.pending_card_op == CARD_OP_COPY:
+                    if self.can_spend_pt(h, self.next_copy_pt(h)):
+                        mask[ACT_EQUIP_HERO_0 + h] = 1.0
+                else:
+                    if self.can_spend_pt(h, 20.0):
+                        mask[ACT_EQUIP_HERO_0 + h] = 1.0
         return mask
 
     def _get_obs(self) -> np.ndarray:
@@ -336,8 +385,11 @@ class ChaosMacroEnv:
         obs[10] = min(2.0, self.team_power() / 350.0)
         obs[11] = self.deck_consistency() / 1.5
 
-        # [12..16] Phase one-hot
-        obs[12 + self.phase] = 1.0
+        # [12..16] Phase one-hot (or obs[58]=1.0 when PHASE_CARD_HERO)
+        if self.phase < 5:
+            obs[12 + self.phase] = 1.0
+        else:
+            obs[58] = 1.0
 
         # [17..28] 3 heroes x 3 gear slots + empty slot ratio per hero
         idx = 17
@@ -375,8 +427,13 @@ class ChaosMacroEnv:
                 obs[base + 2] = max(-0.5, min(1.5, max(self.gear_marginal_gain(it, h) for h in range(3)) / 40.0))
                 obs[base + 3] = 1.0 if self.gold >= it.price else 0.0
 
-        # Pending gear assignment marginal gain per hero [59..63]
-        if self.pending_gear is not None:
+        # Pending gear assignment OR Card-Hero (Remove/Copy/Epiphany) features [59..63]
+        if self.phase == PHASE_CARD_HERO:
+            obs[59] = self.pending_card_op / 2.0
+            for h in range(3):
+                obs[60 + h] = min(1.5, self.hero_pts[h] / self.SAVE_PT_CAP)
+            obs[63] = (self.hero_basics[0] / 3.0) if self.pending_card_op == CARD_OP_REMOVE else min(1.5, self.cards_copied / 3.0)
+        elif self.pending_gear is not None:
             pg = self.pending_gear
             obs[59] = pg.tier / 4.0
             obs[60] = pg.slot / 2.0
@@ -416,11 +473,11 @@ class ChaosMacroEnv:
                 self._advance_layer()
             elif action == ACT_SHOP_REMOVE:
                 self.gold -= self.remove_cost
-                self.basic_cards = max(2, self.basic_cards - 1)
-                self.cards_removed += 1
-                self.save_pt += 18.0
                 self.shop_can_remove = False
-                reward += 0.22
+                self.pending_card_op = CARD_OP_REMOVE
+                self.return_phase_after_card = PHASE_SHOP
+                self.phase = PHASE_CARD_HERO
+                reward += 0.04
             elif action in (ACT_SHOP_BUY_0, ACT_SHOP_BUY_1):
                 slot_i = 0 if action == ACT_SHOP_BUY_0 else 1
                 item = self.shop_items[slot_i]
@@ -434,10 +491,11 @@ class ChaosMacroEnv:
                 reward += 0.05
             elif action == ACT_SHOP_EPIPHANY:
                 self.gold -= self.shop_epiphany_cost
-                self.core_epiphanies += 1
-                self.save_pt += 14.0
                 self.shop_has_epiphany = False
-                reward += 0.28
+                self.pending_card_op = CARD_OP_EPIPHANY
+                self.return_phase_after_card = PHASE_SHOP
+                self.phase = PHASE_CARD_HERO
+                reward += 0.04
 
         elif self.phase == PHASE_EQUIP:
             hero = action - ACT_EQUIP_HERO_0
@@ -456,12 +514,44 @@ class ChaosMacroEnv:
                 self.phase = PHASE_MAP
                 self._advance_layer()
 
+        elif self.phase == PHASE_CARD_HERO:
+            if action != ACT_CAMP_LEAVE:
+                h = max(0, min(2, action - ACT_EQUIP_HERO_0))
+                if self.pending_card_op == CARD_OP_REMOVE:
+                    pt_cost = self.next_remove_pt(h)
+                    self.hero_basics[h] = max(0, self.hero_basics[h] - 1)
+                    self.basic_cards = max(2, self.basic_cards - 1)
+                    self.hero_removes[h] += 1
+                    self.cards_removed += 1
+                    self.hero_pts[h] += pt_cost
+                    # Thinning Main DPS (0) basic cards yields highest deck consistency boost
+                    reward += 0.24 if h == 0 else 0.14
+                elif self.pending_card_op == CARD_OP_COPY:
+                    pt_cost = self.next_copy_pt(h)
+                    self.hero_copies[h] += 1
+                    self.cards_copied += 1
+                    self.core_epiphanies += 1
+                    self.hero_pts[h] += pt_cost
+                    reward += 0.28 if h == 0 else 0.16
+                else:
+                    self.hero_epis[h] += 1
+                    self.core_epiphanies += 1
+                    self.god_epiphanies += 1
+                    self.hero_pts[h] += 20.0
+                    reward += 0.28 if h == 0 else 0.18
+                self.save_pt = max(self.hero_pts)
+            self.phase = self.return_phase_after_card
+            if self.phase == PHASE_MAP:
+                self._advance_layer()
+
         elif self.phase == PHASE_CAMP:
             if action == ACT_CAMP_EPIPHANY:
                 # Free glowing golden Epiphany bubble above chibi hero: does NOT consume camp rest!
                 self.camp_has_epiphany = False
                 self.core_epiphanies += 1
-                self.save_pt += 14.0
+                self.god_epiphanies += 1
+                self.hero_pts[0] += 20.0
+                self.save_pt = max(self.hero_pts)
                 reward += 0.32
                 # Stay in PHASE_CAMP so hero can still rest/meditate/leave
                 return self._get_obs(), float(reward), self.done, info

@@ -70,7 +70,7 @@ class FSMContext:
         enable_overlay = config.get("overlay", {}).get("enabled", True)
         if enable_overlay:
             self.overlay = ScreenOverlay(
-                window_getter=lambda: self.window.get_client_rect() if self.window.is_valid else None
+                window_getter=lambda: self.window.get_viewport_rect() if self.window.is_valid else None
             )
         else:
             self.overlay = None

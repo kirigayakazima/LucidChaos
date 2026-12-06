@@ -1,0 +1,16 @@
+{
+  "steps": 1720320,
+  "difficulty": 1.15,
+  "eval": {
+    "win_rate": 92.8,
+    "avg_save_score": 60.390399999999985,
+    "avg_removes": 2.08,
+    "avg_reward": 12.320360661372154
+  },
+  "heuristic_baseline": {
+    "win_rate": 14.0,
+    "avg_save_score": 26.397066666666667,
+    "avg_removes": 2.228,
+    "avg_reward": 0.5093326324351476
+  }
+}

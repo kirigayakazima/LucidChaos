@@ -8,7 +8,7 @@ import shutil
 import subprocess
 from pathlib import Path
 
-VERSION = "v0.2.0"
+VERSION = "v0.2.1"
 PROJECT_ROOT = Path(__file__).resolve().parent
 
 def build():

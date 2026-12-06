@@ -31,6 +31,9 @@ from .chaos_macro_env import (
     ACT_SHOP_EPIPHANY,
     ACT_SHOP_LEAVE,
     ACT_SHOP_REMOVE,
+    CARD_OP_COPY,
+    CARD_OP_EPIPHANY,
+    CARD_OP_REMOVE,
     NODE_BOSS,
     NODE_CAMP,
     NODE_COMBAT,
@@ -41,6 +44,7 @@ from .chaos_macro_env import (
     NUM_NODE_TYPES,
     OBS_DIM,
     PHASE_CAMP,
+    PHASE_CARD_HERO,
     PHASE_EQUIP,
     PHASE_MAP,
     PHASE_SHOP,
@@ -54,10 +58,15 @@ DEFAULT_MODEL_PATH = next(
     (
         d / name
         for d in (_DATA_DIR, _WEIGHTS_DIR)
-        for name in ("rl_macro_v3.npz", "rl_macro_v3.pt", "rl_macro_v2.pt", "rl_macro_v1.pt")
+        for name in (
+            "rl_macro_v5.npz", "rl_macro_v5.pt",
+            "rl_macro_v4.npz", "rl_macro_v4.pt",
+            "rl_macro_v3.npz", "rl_macro_v3.pt",
+            "rl_macro_v2.pt", "rl_macro_v1.pt",
+        )
         if (d / name).exists()
     ),
-    _WEIGHTS_DIR / "rl_macro_v3.npz",
+    _WEIGHTS_DIR / "rl_macro_v5.npz",
 )
 
 
@@ -162,17 +171,16 @@ class RLMacroAdvisor:
         if not self.is_ready() or cur_gold is None or cur_gold < item_price:
             return None
 
-        obs = np.zeros(OBS_DIM, dtype=np.float32)
+        from .run_state import LIVE_RUN_STATE
+        LIVE_RUN_STATE.sync_vitals(
+            gold=cur_gold,
+            hp=hp_ratio,
+            layer=int(round(min(1.0, nodes_cleared / float(max(1, expected_total_nodes))) * LIVE_RUN_STATE.total_layers)),
+        )
+        obs = LIVE_RUN_STATE.base_obs(PHASE_SHOP, remaining_shops=remaining_shops)
         obs[0] = min(1.0, nodes_cleared / float(max(1, expected_total_nodes)))
-        obs[1] = min(1.5, remaining_shops / 4.0)
-        obs[2] = min(2.0, cur_gold / 300.0)
-        obs[3] = max(0.0, min(1.0, hp_ratio))
-        obs[4] = 0.25
         obs[5] = max(2, 9 - cards_removed) / 9.0
         obs[8] = min(1.5, cards_removed / 4.0)
-        obs[10] = 0.65 + 0.55 * obs[0]
-        obs[11] = 0.70 + 0.10 * cards_removed
-        obs[12 + PHASE_SHOP] = 1.0
 
         est_remove_cost = 80 + 35 * cards_removed
         obs[47] = min(1.5, est_remove_cost / 200.0)
@@ -213,10 +221,11 @@ class RLMacroAdvisor:
         if not self.is_ready():
             return None
 
-        obs = np.zeros(OBS_DIM, dtype=np.float32)
+        from .run_state import LIVE_RUN_STATE
+        LIVE_RUN_STATE.sync_gear_matrix(gear_tiers)
+        LIVE_RUN_STATE.sync_vitals(layer=int(round(max(0.0, min(1.0, progress_ratio)) * LIVE_RUN_STATE.total_layers)))
+        obs = LIVE_RUN_STATE.base_obs(PHASE_EQUIP)
         obs[0] = max(0.0, min(1.0, progress_ratio))
-        obs[3] = 0.85
-        obs[12 + PHASE_EQUIP] = 1.0
         idx = 17
         for h in range(3):
             for s in range(3):
@@ -262,16 +271,13 @@ class RLMacroAdvisor:
             "SHOP": NODE_SHOP, "CAMP": NODE_CAMP, "FIRE": NODE_CAMP, "REST": NODE_CAMP,
         }
 
-        obs = np.zeros(OBS_DIM, dtype=np.float32)
+        from .run_state import LIVE_RUN_STATE
+        LIVE_RUN_STATE.sync_vitals(
+            hp=hp_ratio,
+            layer=int(round(max(0.0, min(1.0, progress_ratio)) * LIVE_RUN_STATE.total_layers)),
+        )
+        obs = LIVE_RUN_STATE.base_obs(PHASE_MAP, remaining_shops=remaining_shops)
         obs[0] = max(0.0, min(1.0, progress_ratio))
-        obs[1] = min(1.5, remaining_shops / 4.0)
-        obs[2] = 0.55
-        obs[3] = max(0.05, min(1.0, hp_ratio if hp_ratio is not None else 0.85))
-        obs[4] = 0.25
-        obs[5] = 0.70
-        obs[10] = 0.65 + 0.55 * obs[0]
-        obs[11] = 0.85
-        obs[12 + PHASE_MAP] = 1.0
 
         mask = np.zeros(self._net.num_actions, dtype=np.float32)
         for lane in (0, 1, 2):
@@ -302,13 +308,16 @@ class RLMacroAdvisor:
         if not self.is_ready():
             return None
 
+        from .run_state import LIVE_RUN_STATE
+        LIVE_RUN_STATE.sync_vitals(
+            gold=cur_gold,
+            hp=hp_ratio,
+            layer=int(round(max(0.0, min(1.0, progress_ratio)) * LIVE_RUN_STATE.total_layers)),
+        )
         n_act = int(self._net.num_actions)
-        obs = np.zeros(OBS_DIM, dtype=np.float32)
+        obs = LIVE_RUN_STATE.base_obs(PHASE_CAMP)
         obs[0] = max(0.0, min(1.0, progress_ratio))
-        obs[2] = min(2.0, (cur_gold if cur_gold is not None else 120) / 300.0)
-        obs[3] = max(0.05, min(1.0, hp_ratio if hp_ratio is not None else 0.85))
         obs[4] = max(0.0, min(1.0, stress_ratio))
-        obs[12 + PHASE_CAMP] = 1.0
         obs[49] = 1.0 if has_epiphany_bubble else 0.0
 
         mask = np.zeros(n_act, dtype=np.float32)
@@ -332,6 +341,110 @@ class RLMacroAdvisor:
         best_act = max(cand_map.keys(), key=lambda k: cand_map[k])
         summary = ", ".join(f"{k}={v*100:.0f}%" for k, v in cand_map.items())
         return best_act, round(cand_map[best_act] * 100.0, 1), f"AlphaChaos PPO 营地 ({summary}, V={val:.2f})"
+
+    def advise_card_hero(
+        self,
+        op_type: str,
+        legal_heroes: List[int],
+        hero_pts: List[int],
+        pt_cap: int = 140,
+        progress_ratio: float = 0.5,
+        cards_removed: int = 0,
+        cards_copied: int = 0,
+    ) -> Optional[Tuple[Optional[int], float, str]]:
+        """
+        FSM-constrained RL optimization for card-hero selection ('remove' / 'copy' / 'epiphany').
+        `legal_heroes` contains 0-based hero indices (0/1/2) allowed by the FSM memory-cap mask.
+        Returns `(chosen_hero_0_based_or_None_for_skip, prob_pct, reason)`.
+        """
+        if not self.is_ready():
+            return None
+
+        from .run_state import LIVE_RUN_STATE
+        LIVE_RUN_STATE.sync_vitals(
+            hero_pts=hero_pts,
+            pt_cap=pt_cap,
+            layer=int(round(max(0.0, min(1.0, progress_ratio)) * LIVE_RUN_STATE.total_layers)),
+        )
+        op_code = {"remove": CARD_OP_REMOVE, "copy": CARD_OP_COPY, "epiphany": CARD_OP_EPIPHANY}.get(op_type, CARD_OP_REMOVE)
+        n_act = int(self._net.num_actions)
+        obs = LIVE_RUN_STATE.base_obs(PHASE_CARD_HERO)
+        obs[0] = max(0.0, min(1.0, progress_ratio))
+        obs[8] = min(1.5, cards_removed / 4.0)
+        obs[59] = op_code / 2.0
+        for h in range(3):
+            obs[60 + h] = min(1.5, (hero_pts[h] if h < len(hero_pts) else 0) / float(max(1, pt_cap)))
+        obs[63] = min(1.5, (cards_copied if op_code == CARD_OP_COPY else max(0, 3 - cards_removed)) / 3.0)
+
+        mask = np.zeros(n_act, dtype=np.float32)
+        mask[ACT_CAMP_LEAVE] = 1.0  # Skip (F1)
+        for h in legal_heroes:
+            if 0 <= h <= 2:
+                mask[ACT_EQUIP_HERO_0 + h] = 1.0
+
+        probs, val = self._net.predict_probs(obs, mask)
+        cands: Dict[Optional[int], float] = {None: float(probs[ACT_CAMP_LEAVE])}
+        for h in legal_heroes:
+            if 0 <= h <= 2:
+                cands[h] = float(probs[ACT_EQUIP_HERO_0 + h])
+
+        best = max(cands.keys(), key=lambda k: cands[k])
+        lbl = "跳过(F1)" if best is None else f"{best + 1}号位"
+        desc = ", ".join(("跳=" if k is None else f"{k + 1}号=") + f"{v*100:.0f}%" for k, v in cands.items())
+        return best, round(cands[best] * 100.0, 1), f"AlphaChaos PPO [{op_type}] -> {lbl} ({desc}, V={val:.2f})"
+
+    def advise_card_3choose(
+        self,
+        cards: List[Tuple[bool, float, bool]],
+        can_skip: bool = True,
+        progress_ratio: float = 0.5,
+    ) -> Optional[Tuple[Optional[int], float, str]]:
+        """
+        PPO decision for 3-choice Epiphany / Card Reward screens.
+        `cards`: list of `(is_god_flash, build_score, is_neutral_bloat)` for columns 0..2.
+        Returns `(chosen_col_0_to_2_or_None_for_F1_skip, prob_pct, reason)`.
+        """
+        if not self.is_ready() or not cards:
+            return None
+        from .run_state import ACT_CARD_0, ACT_SKIP, LIVE_RUN_STATE, PHASE_CARD_3CHOOSE
+        LIVE_RUN_STATE.layer = int(round(progress_ratio * LIVE_RUN_STATE.total_layers))
+        obs = LIVE_RUN_STATE.base_obs(PHASE_CARD_3CHOOSE)
+        mask = LIVE_RUN_STATE.encode_card_3choose(obs, cards, can_skip=can_skip)
+        probs, val = self._net.predict_probs(obs, mask[: self._net.num_actions])
+        cands: Dict[Optional[int], float] = {}
+        for i in range(min(3, len(cards))):
+            cands[i] = float(probs[ACT_CARD_0 + i])
+        if can_skip and self._net.num_actions > ACT_SKIP:
+            cands[None] = float(probs[ACT_SKIP])
+        best = max(cands.keys(), key=lambda k: cands[k])
+        lbl = "跳过(F1)" if best is None else f"第{best + 1}张卡"
+        desc = ", ".join(("跳=" if k is None else f"卡{k + 1}=") + f"{v*100:.0f}%" for k, v in cands.items())
+        return best, round(cands[best] * 100.0, 1), f"AlphaChaos PPO 选牌 -> {lbl} ({desc}, V={val:.2f})"
+
+    def advise_event_option(
+        self,
+        options: List[Tuple[bool, float, bool]],
+        hp_ratio: Optional[float] = None,
+        progress_ratio: float = 0.5,
+    ) -> Optional[Tuple[int, float, str]]:
+        """
+        PPO decision for Opening Destiny & Mystery Event multi-option screens.
+        `options`: list of `(is_remove_opt, reward_score, is_risky)` for options 0..2.
+        Returns `(chosen_idx_0_to_2, prob_pct, reason)`.
+        """
+        if not self.is_ready() or not options:
+            return None
+        from .run_state import ACT_EVENT_OPT_0, LIVE_RUN_STATE, PHASE_EVENT
+        LIVE_RUN_STATE.layer = int(round(progress_ratio * LIVE_RUN_STATE.total_layers))
+        if hp_ratio is not None:
+            LIVE_RUN_STATE.hp = max(0.05, min(1.0, hp_ratio))
+        obs = LIVE_RUN_STATE.base_obs(PHASE_EVENT)
+        mask = LIVE_RUN_STATE.encode_event_options(obs, options)
+        probs, val = self._net.predict_probs(obs, mask[: self._net.num_actions])
+        cands = {i: float(probs[ACT_EVENT_OPT_0 + i]) for i in range(min(3, len(options)))}
+        best = max(cands.keys(), key=lambda k: cands[k])
+        desc = ", ".join(f"项{k + 1}={v*100:.0f}%" for k, v in cands.items())
+        return best, round(cands[best] * 100.0, 1), f"AlphaChaos PPO 事件/命运 -> 选项{best + 1} ({desc}, V={val:.2f})"
 
 
 RL_MACRO_ADVISOR = RLMacroAdvisor()

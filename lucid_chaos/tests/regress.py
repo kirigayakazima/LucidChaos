@@ -76,8 +76,8 @@ CASES = [
     ("dialogue_black_bg", "dialogue_black_bg.png", "剧情对白演出", "【主线剧情】", "ok",
      "**黑底白字剧情演出**（真机自动取证）：均值 6.4 与'全黑过渡帧'(3.3) 几乎一样，"
      "曾被当成过渡帧 -> 什么都不做 -> 看门狗硬停止。现判据=近黑 **且 有游戏文字**（排除脚本角标）"),
-    ("rogue_map_real", "rogue_map_real.png", "肉鸽选路", "【肉鸽选路】第 2 条路线", "ok",
-     "真机肉鸽选路（带对白叠加；模板失配时靠青色面板占比 3.52% 兜底）"),
+    ("rogue_map_real", "rogue_map_real.png", "肉鸽选路", "【肉鸽选路】第 1 条路线", "ok",
+     "真机肉鸽选路（修复 _estimate_hp_ratio 后激活 AlphaChaos v5 PPO 选路，按更高 RL 胜率选中中间分支/第1条路）"),
     ("transition_black", "transition_black.png", "__ANY__", "__NONE__", "ok",
      "淡入淡出全黑过渡帧（真机自动取证）：**必须不动作**，否则会拿上一帧场景在黑屏上乱点"),
     ("event_phantom_choice", "event_phantom_choice.png", "局内互动事件", "【事件框】", "ok",
@@ -110,6 +110,11 @@ CASES = [
     ("card_convert_select", "card_convert_select.png", "灵光一闪选牌", "【转换卡牌】跳过(F1)", "ok",
      "肉鸽转换卡牌界面（請選擇1張欲轉換的卡牌。）：曾被「卡牌奖励分配」L1 规则误锁到装备分配反复点3号位卡死 10 轮 -> "
      "现优先 L1 锁到灵光一闪选牌，按主人规则直接按 F1 跳过不转换"),
+    ("boss_end_choice", "boss_end_choice.png", "局内互动事件", "【BOSS抉择】选中目标BOSS", "ok",
+     "记忆尽头二选一BOSS界面（請選擇在記憶的盡頭遭遇的BOSS。）：正中央是空白缝隙导致旧事件逻辑点空卡死 10 轮 -> "
+     "现直接点选左侧/右侧 BOSS 卡牌 (0.360, 0.450) 再按 ENTER 確認"),
+    ("shop_buy_card_gate", "shop_buy_card_gate.jpg", "获得装备分配", "【商店门禁】取消买卡", "ok",
+     "德朗商店【購買卡牌】预览防误购门禁：绝不能按中立卡跳过的 (0.700, 0.930) 误点橙色購買 -> 必须点击左侧 取消(0.360, 0.890) + ESC"),
 ]
 
 
@@ -192,7 +197,9 @@ class StubCtx:
 
 
 def imread_u(p: Path):
-    return cv2.imdecode(np.fromfile(str(p), dtype=np.uint8), cv2.IMREAD_COLOR)
+    from lucid_chaos.core.window import crop_to_16_9_viewport
+    img = cv2.imdecode(np.fromfile(str(p), dtype=np.uint8), cv2.IMREAD_COLOR)
+    return crop_to_16_9_viewport(img)[0]
 
 
 def main(argv):
@@ -254,11 +261,48 @@ def main(argv):
         ok = route_ok and label_ok
         if not ok:
             failed += 1
+        if name == "shop_buy_card_gate":
+            bad_clicks = [c for c in ctx.input.calls if c[0] == "click_rel" and c[1] == 0.7 and c[2] == 0.93]
+            if bad_clicks:
+                failed += 1
+                rows.append((name + "_no_buy_click", "FAIL", got_route, f"误触购买区: {bad_clicks}", "ok", "禁止在商店买卡预览点击 (0.700, 0.930)"))
         rows.append((name, "PASS" if ok else "FAIL",
                      got_route + ("" if route_ok else f" (期望 {exp_route})"),
                      got_label + coord + ("" if label_ok else
                                           (" (期望：不动作)" if exp_label == "__NONE__" else f" (期望含 {exp_label})")),
                      status, note))
+
+    from lucid_chaos.router.scene_types import text_locked_scene, SceneType
+    l1_checks = [
+        ("opening_destiny_no_shop_hijack", "洗清罪刑 銘記教誨 移除1张所選卡牌", None),
+        ("epiphany_blossom_no_shop_hijack", "綻放蓄勢 強化 除綻放能量以外的自身卡牌發", None),
+        ("shop_post_remove_l1", "已購買過該商品 點燃直覺 35 F5 ESC 3/3 免費 剩餘次數：2次 離開", SceneType.CAMP_SHOP),
+    ]
+    for l1_name, corpus, exp_scene in l1_checks:
+        got = text_locked_scene(corpus)
+        got_sc = None if got is None else got[0]
+        if got_sc != exp_scene:
+            failed += 1
+            rows.append((l1_name, "FAIL", str(got_sc), "-", "ok", f"L1期望={exp_scene}, 实际={got}"))
+        else:
+            rows.append((l1_name, "PASS", str(got_sc), "L1文字锁定", "ok", corpus[:32]))
+
+    # 全局 DAG Bellman-DP 选路单元测试
+    from lucid_chaos.logic.full_map_dag import FullMapDAG, solve_optimal_route
+    toy_dag = FullMapDAG(
+        nodes={(0, 1): "SWORD", (1, 0): "SWORD", (1, 2): "FIRE", (2, 0): "ELITE", (2, 2): "FIRE_SHOP", (3, 1): "BOSS"},
+        edges={(0, 1): [(1, 0), (1, 2)], (1, 0): [(2, 0)], (1, 2): [(2, 2)], (2, 0): [(3, 1)], (2, 2): [(3, 1)]},
+        current_pos=(0, 1),
+        total_cols=4,
+        has_boss=True,
+    )
+    solve_optimal_route(toy_dag, node_scores={"FIRE_SHOP": 120.0, "FIRE": 75.0, "SWORD": 85.0}, hp_ratio=0.45, gold=200, cards_removed=1, allow_elite=False)
+    dp_ok = (len(toy_dag.planned_path) == 4 and toy_dag.planned_path[1] == (1, 2) and toy_dag.branch_values.get(2, -999) > toy_dag.branch_values.get(0, 999))
+    if not dp_ok:
+        failed += 1
+        rows.append(("full_map_bellman_dp", "FAIL", str(toy_dag.planned_path), "-", "ok", f"Bellman期望走(1,2)->(2,2), 实际={toy_dag.planned_path}"))
+    else:
+        rows.append(("full_map_bellman_dp", "PASS", "Bellman DP", "r2->FIRE_SHOP->BOSS", "ok", f"V_r2={toy_dag.branch_values[2]} > V_r0={toy_dag.branch_values[0]}"))
     print("\n=== 离线回归夹具 ===")
     for name, verdict, route, label, status, note in rows:
         print(f"[{verdict}] {name}  <{status}>")

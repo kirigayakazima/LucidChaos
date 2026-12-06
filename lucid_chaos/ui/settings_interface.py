@@ -440,6 +440,47 @@ class SettingsInterface(ScrollArea):
         card_preset.hBoxLayout.addSpacing(16)
         group_rogue.addSettingCard(card_preset)
 
+        # 自定义配队（全国际服 41 位战斗员，自动合成对应毕业装与卡组词条偏好）
+        from ..logic.roster_db import COMBATANTS, list_combatant_options, resolve_combatant_id
+        self._roster_options = list_combatant_options()
+        roster_ids = [cid for cid, _ in self._roster_options]
+        roster_labels = [lbl for _, lbl in self._roster_options]
+        cur_team = list(self.config_data.get("build_preferences", {}).get("team") or ["羅斯薇瑟", "達莉亞", "米卡"])
+        while len(cur_team) < 3:
+            cur_team.append("米卡")
+
+        self._team_combos = []
+        slot_titles = [
+            ("自定义 1 号位队员", "主C / 首选核心位（自动加载该角色毕业装备与神闪/灵光词条）"),
+            ("自定义 2 号位队员", "副C / 联动位（自动合成全队毕业装与卡组偏好）"),
+            ("自定义 3 号位队员", "辅助 / 生存位（自动适配回AP/治疗/护盾装备分配）"),
+        ]
+        for s_idx, (s_title, s_desc) in enumerate(slot_titles):
+            card_slot = SettingCard(FIF.PEOPLE, s_title, s_desc, group_rogue)
+            cb = ComboBox(card_slot)
+            cb.addItems(roster_labels)
+            cur_cid = resolve_combatant_id(cur_team[s_idx])
+            cb.setCurrentIndex(roster_ids.index(cur_cid) if cur_cid in roster_ids else 0)
+
+            def _make_team_cb(slot_i: int):
+                def _on_pick(idx: int):
+                    cid = roster_ids[idx]
+                    zh_name = COMBATANTS[cid]["name_zh"]
+                    bp = self.config_data.setdefault("build_preferences", {})
+                    t_list = list(bp.get("team") or ["羅斯薇瑟", "達莉亞", "米卡"])
+                    while len(t_list) < 3:
+                        t_list.append("米卡")
+                    t_list[slot_i] = zh_name
+                    bp["team"] = t_list[:3]
+                    self._save_config(show_toast=False)
+                return _on_pick
+
+            cb.currentIndexChanged.connect(_make_team_cb(s_idx))
+            card_slot.hBoxLayout.addWidget(cb, 0)
+            card_slot.hBoxLayout.addSpacing(16)
+            group_rogue.addSettingCard(card_slot)
+            self._team_combos.append(cb)
+
         self.expand_layout.addWidget(group_rogue)
 
         # Save Button

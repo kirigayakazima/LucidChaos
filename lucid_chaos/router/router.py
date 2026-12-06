@@ -120,6 +120,12 @@ class SceneRouter:
             return False
 
         text_corpus = " ".join(state.raw_texts)
+        if state.raw_texts:
+            try:
+                from ..logic.roster_db import LIVE_ROSTER_DETECTOR
+                LIVE_ROSTER_DETECTOR.observe_texts(state.raw_texts)
+            except Exception:  # noqa: BLE001
+                pass
         # 必须用 state.targets（不去重的完整列表）：elements 按 text 去重，
         # 「卡牌獎勵→選擇欲領取卡牌的戰鬥員」界面三个同名「等級」标签会只剩一个，
         # 打分池的「>=2 行」结构特征就永远命中不了。
@@ -203,6 +209,19 @@ class SceneRouter:
             logger.info("【大厅侧边菜单】检测到主界面右侧菜单抽屉被展开 -> 按 ESC 收起菜单返回大厅...")
             self._record(state, "safety:lobby_drawer_close")
             self.ctx.input.tap_action("cancel", delay_after=0.9, label="【大厅菜单】ESC收起")
+            return True
+
+        # 记忆上限 / 模糊記憶上限拦截弹窗（例如「已達模糊記憶上限 / 超過記憶上限 / 無法獲得」）：
+        # 绝不硬点確認导致死循环，立即按 F1(跳過) 或 ESC(取消/返回) 退出！
+        if any(w in text_corpus for w in ["記憶上限", "记忆上限", "模糊記憶上限", "模糊记忆上限", "超過上限", "超过上限", "已達上限", "已达上限"]) and not any(
+            w in text_corpus for w in ["卡厄思資訊", "卡厄思资讯", "關卡資訊", "关卡资讯"]
+        ):
+            logger.warning("【记忆上限拦截】检测到记忆/存档点数上限提示 -> 绝不强行确认，按 F1/ESC 安全跳过...")
+            self._record(state, "safety:memory_cap_skip")
+            if any(w in text_corpus for w in ["跳過", "跳过", "F1"]):
+                self.ctx.input.send_key(0x70, delay_after=1.0, label="【记忆上限】跳过(F1)")
+            else:
+                self.ctx.input.tap_action("cancel", delay_after=1.0, label="【记忆上限】ESC取消")
             return True
 
         # 卡厄思資訊 / 關卡資訊 / 撤退二次确认浮层（含 撤退 / 確定要撤退嗎？ / 撤退後無法繼續）：绝不点撤退或確認，立即点取消/ESC 关闭返回局内
@@ -646,8 +665,8 @@ class SceneRouter:
         if has_close_window_text or has_bottom_enter_center:
             logger.info("【弹窗推进】检测到「點擊畫面可關閉視窗 / [ENTER]」提示 -> 立即发送 ENTER 并点击屏幕推进...")
             self._record(state, "safety:click_to_close_modal")
-            self.ctx.input.tap_action("confirm", delay_after=0.8, label="【弹窗】ENTER关闭")
-            self.ctx.input.click_rel(0.15, 0.50, delay_after=0.8, label="【弹窗】点击屏幕空白处")
+            if not self.ctx.input.tap_action("confirm", delay_after=0.9, label="【弹窗】ENTER关闭"):
+                self.ctx.input.click_rel(0.50, 0.14, delay_after=0.9, label="【弹窗】安全顶部空白处关闭")
             return True
 
         # -------------------------------------------------------------

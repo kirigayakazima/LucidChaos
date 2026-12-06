@@ -45,6 +45,10 @@ class PathPlanner:
         self._last_branch_time: float = 0.0
         self._last_branch_sig: Optional[np.ndarray] = None
         self._branch_retry_idx: int = 0
+        self._full_map_dag: Optional[Any] = None
+        self._full_map_cursor_node: Optional[Tuple[int, int]] = None
+        self._full_map_scan_ts: float = 0.0
+        self._full_map_enabled: bool = True
         self._ensure_templates()
 
         if self.event_only or self.preference == "event_only":
@@ -85,7 +89,7 @@ class PathPlanner:
         if img_bgr is None or img_bgr.size == 0:
             return None
         h, w = img_bgr.shape[:2]
-        bar = img_bgr[int(0.068 * h):int(0.095 * h), int(0.015 * w):int(0.400 * w)]
+        bar = img_bgr[int(0.025 * h):int(0.062 * h), int(0.015 * w):int(0.400 * w)]
         if bar.size == 0:
             return None
         hsv = cv2.cvtColor(bar, cv2.COLOR_BGR2HSV)
@@ -491,7 +495,7 @@ class PathPlanner:
             try:
                 from ..rl.macro_advisor import RL_MACRO_ADVISOR
                 from ..core.sample_logger import SAMPLE_LOGGER
-                hp_est = self._estimate_team_hp_ratio(img_bgr)
+                hp_est = self._estimate_hp_ratio(img_bgr)
                 rl_map = RL_MACRO_ADVISOR.advise_map_lane(real_lane_nodes, hp_ratio=hp_est)
                 if rl_map is not None:
                     best_rl_row, lane_probs, rl_val, rl_reason = rl_map
@@ -516,12 +520,95 @@ class PathPlanner:
         results.sort(key=lambda x: x['total_score'], reverse=True)
         return results
 
+    def reset_full_map_cache(self) -> None:
+        """Clear cached full-act DAG so the next branch choice scans the fresh map."""
+        self._full_map_dag = None
+        self._full_map_cursor_node = None
+        self._full_map_scan_ts = 0.0
+
+    def scan_full_map(self, ctx: Any, before_img: np.ndarray) -> Optional[Any]:
+        """
+        Open the full-screen map (`M`), gently pan left-to-right across the entire Act,
+        stitch all columns/edges into a FullMapDAG, solve global Bellman DP, and close cleanly.
+        """
+        if not self._full_map_enabled or ctx is None:
+            return None
+        inp = getattr(ctx, "input", None)
+        cap = getattr(ctx, "capture", None)
+        if inp is None or cap is None or type(inp).__name__ == "RecordingInput":
+            return None
+
+        from .full_map_dag import (
+            is_full_map_screen,
+            parse_fullmap_frame,
+            stitch_fullmap_frames,
+            solve_optimal_route,
+            format_dag_path,
+        )
+        from ..rl.run_state import LIVE_RUN_STATE
+
+        opened = False
+        try:
+            inp.tap_action("map", delay_after=1.0, label="【全局寻路】打开小地图(M)")
+            f0 = cap.capture()
+            if not is_full_map_screen(f0):
+                inp.click_rel(0.396, 0.661, delay_after=1.0, label="【全局寻路】点击放大镜开图")
+                f0 = cap.capture()
+            if not is_full_map_screen(f0):
+                logger.info("【全局寻路】未能进入全屏小地图视角，本轮回退至局部前瞻+PPO选路")
+                return None
+
+            opened = True
+            frames = [f0]
+            first_parsed = parse_fullmap_frame(f0)
+            if not first_parsed.has_boss:
+                for step_i in range(1, 6):
+                    inp.drag_rel(0.66, 0.50, 0.34, 0.50, steps=22, duration=0.45, label=f"【全局寻路】右滑扫图#{step_i}")
+                    time.sleep(0.55)
+                    nxt = cap.capture()
+                    if nxt is None or nxt.size == 0:
+                        break
+                    diff = float(np.abs(nxt.astype(np.float32) - frames[-1].astype(np.float32)).mean())
+                    frames.append(nxt)
+                    if parse_fullmap_frame(nxt).has_boss or diff < 1.5:
+                        break
+        finally:
+            if opened:
+                inp.tap_action("cancel", delay_after=0.7, label="【全局寻路】关闭小地图(ESC)")
+                check_img = cap.capture()
+                if is_full_map_screen(check_img):
+                    inp.click_rel(0.080, 0.933, delay_after=0.7, label="【全局寻路】点击缩小退出小地图")
+
+        dag = stitch_fullmap_frames(frames)
+        if not dag.nodes or dag.total_cols < 2:
+            return None
+
+        active_scores, allow_elite = self._resolve_node_scores(before_img)
+        hp_est = self._estimate_hp_ratio(before_img)
+        solve_optimal_route(
+            dag,
+            node_scores=active_scores,
+            hp_ratio=hp_est,
+            gold=LIVE_RUN_STATE.gold,
+            cards_removed=LIVE_RUN_STATE.cards_removed,
+            allow_elite=allow_elite,
+            event_only=(self.event_only or self.preference == "event_only"),
+        )
+        self._full_map_dag = dag
+        self._full_map_cursor_node = dag.current_pos
+        self._full_map_scan_ts = time.time()
+        logger.info(
+            f"【全局DAG寻路】扫图完成 ({len(frames)}帧 -> {dag.total_cols}列 / {len(dag.nodes)}节点, Boss={dag.has_boss}) "
+            f"| 全局最优路径: {format_dag_path(dag)}"
+        )
+        return dag
+
     def execute_branch_selection(self, ctx: Any, img_bgr: np.ndarray) -> bool:
         """
         Execute the optimal branch selection:
         1. Evaluates scores and paths without duplicate/overlapping branches.
-        2. Renders HUD bounding boxes squarely over the 3D building platforms and cyan arrows.
-        3. Clicks both the cyan arrow and the chosen room platform for 100% reliable entry.
+        2. Uses cached Full-Map DAG Bellman DP + AlphaChaos PPO to pick globally optimal route.
+        3. Clicks / presses branch hotkey reliably.
         """
         h, w = img_bgr.shape[:2]
         scale = h / 576.0
@@ -530,6 +617,59 @@ class PathPlanner:
             logger.warning("【肉鸽选路】未检测到有效分支，点击中间默认前进...")
             ctx.input.click_rel(0.625, 0.524, delay_after=2.0)
             return True
+
+        # Fuse Full-Map DAG global Bellman DP values when >=2 branches exist on live client
+        dag_chosen_next: Optional[Tuple[int, int]] = None
+        inp = getattr(ctx, "input", None)
+        is_live_input = (inp is not None and type(inp).__name__ != "RecordingInput")
+        if len(branches) >= 2 and is_live_input and self._full_map_enabled:
+            try:
+                from .full_map_dag import solve_optimal_route, format_dag_path
+                from ..rl.run_state import LIVE_RUN_STATE
+
+                now_ts = time.time()
+                need_scan = (
+                    self._full_map_dag is None
+                    or self._full_map_cursor_node is None
+                    or (now_ts - self._full_map_scan_ts) > 240.0
+                    or not self._full_map_dag.edges.get(self._full_map_cursor_node)
+                )
+                if need_scan:
+                    self.scan_full_map(ctx, img_bgr)
+
+                dag = self._full_map_dag
+                cur_node = self._full_map_cursor_node
+                if dag is not None and cur_node is not None and dag.edges.get(cur_node):
+                    active_scores, allow_elite = self._resolve_node_scores(img_bgr)
+                    dag.current_pos = cur_node
+                    solve_optimal_route(
+                        dag,
+                        node_scores=active_scores,
+                        hp_ratio=self._estimate_hp_ratio(img_bgr),
+                        gold=LIVE_RUN_STATE.gold,
+                        cards_removed=LIVE_RUN_STATE.cards_removed,
+                        allow_elite=allow_elite,
+                        event_only=(self.event_only or self.preference == "event_only"),
+                    )
+                    sorted_child_rows = sorted(dag.branch_values.keys())
+                    top_to_bot = sorted(branches, key=lambda b: b['arrow_click'][1])
+                    if len(sorted_child_rows) == len(top_to_bot):
+                        for child_r, b in zip(sorted_child_rows, top_to_bot):
+                            v_star = dag.branch_values[child_r]
+                            b['dag_row'] = child_r
+                            b['dag_value'] = v_star
+                            b['total_score'] += 0.35 * v_star
+                        branches.sort(key=lambda x: x['total_score'], reverse=True)
+                        best_child_r = branches[0].get('dag_row')
+                        if best_child_r is not None:
+                            dag_chosen_next = (cur_node[0] + 1, best_child_r)
+                            sub_path = dag.branch_paths.get(best_child_r, [])
+                            logger.info(
+                                f"【全局DAG联动】当前位置={cur_node} -> 优选分支行={best_child_r} "
+                                f"(Bellman全局价值={dag.branch_values[best_child_r]:.1f}) | 后续全程: {format_dag_path(dag, sub_path)}"
+                            )
+            except Exception as e:  # noqa: BLE001
+                logger.debug(f"【全局DAG寻路】融合异常（已安全回退局部选路）: {e}")
 
         best = branches[0]
 
@@ -622,7 +762,15 @@ class PathPlanner:
             if used_key:
                 logger.info(f"【肉鸽选路】按编号键 {branch_index} 选择【{best['name']}】(评分={best['total_score']:.1f})")
 
+        def _advance_dag_cursor() -> None:
+            if dag_chosen_next is not None and self._full_map_dag is not None:
+                if self._full_map_dag.nodes.get(dag_chosen_next) == "BOSS" or not self._full_map_dag.edges.get(dag_chosen_next):
+                    self.reset_full_map_cache()
+                else:
+                    self._full_map_cursor_node = dag_chosen_next
+
         if used_key:
+            _advance_dag_cursor()
             return True
 
         # 1b. 回退：点击青色箭头 ▷
@@ -639,6 +787,7 @@ class PathPlanner:
 
         # 4. Confirmation click on arrow to ensure movement commences
         ctx.input.click_client(best['arrow_click'][0], best['arrow_click'][1], delay_after=1.8)
+        _advance_dag_cursor()
         return True
 
     # -------------------------------------------------------------

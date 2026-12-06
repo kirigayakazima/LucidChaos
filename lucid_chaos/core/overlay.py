@@ -40,6 +40,7 @@ class ScreenOverlay:
         self.ready_event = threading.Event()
         self.running = True
         self._last_rect = None
+        self._hwnd = None
 
         self._thread = threading.Thread(target=self._run_loop, name="OverlayThread", daemon=True)
         self._thread.start()
@@ -62,6 +63,7 @@ class ScreenOverlay:
 
             self.root.update()
             hwnd = user32.GetParent(self.root.winfo_id()) or self.root.winfo_id()
+            self._hwnd = hwnd
 
             # Set Win32 styles: Layered, Transparent (click-through), Toolwindow, No-activate
             style = user32.GetWindowLongW(hwnd, GWL_EXSTYLE)
@@ -107,9 +109,15 @@ class ScreenOverlay:
             self.root.after(30, self._pump_events)
 
     def _do_sync(self, x: int, y: int, w: int, h: int):
-        new_rect = (x, y, w, h)
+        new_rect = (int(x), int(y), int(w), int(h))
         if new_rect != self._last_rect:
-            self.root.geometry(f"{w}x{h}+{x}+{y}")
+            self.root.geometry(f"{new_rect[2]}x{new_rect[3]}+{new_rect[0]}+{new_rect[1]}")
+            if self._hwnd:
+                try:
+                    # Direct Win32 SetWindowPos handles negative multi-monitor coords & Per-Monitor DPI accurately
+                    user32.SetWindowPos(self._hwnd, -1, new_rect[0], new_rect[1], new_rect[2], new_rect[3], 0x0010 | 0x0040)
+                except Exception:
+                    pass
             self._last_rect = new_rect
 
     def _draw_badge(self, text: str):

@@ -40,6 +40,17 @@ PHASE_SHOP = 1
 PHASE_EQUIP = 2
 PHASE_CAMP = 3
 PHASE_EVENT = 4
+PHASE_CARD_HERO = 5
+PHASE_CARD_3CHOOSE = 6
+
+CARD_OP_REMOVE = 0
+CARD_OP_COPY = 1
+CARD_OP_EPIPHANY = 2
+
+ACT_CARD_0 = 0
+ACT_CARD_1 = 1
+ACT_CARD_2 = 2
+ACT_SKIP = 13
 
 ACT_MAP_TOP = 0
 ACT_MAP_MID = 1
@@ -101,10 +112,19 @@ class ChaosMacroEnv:
         self.stress = 0.0
         self.gold = 85
         self.basic_cards = 9
+        self.hero_basics = [3, 3, 3]
+        self.hero_epis = [0, 0, 0]
+        self.hero_copies = [0, 0, 0]
+        self.hero_removes = [0, 0, 0]
         self.core_epiphanies = 0
+        self.god_epiphanies = 0
         self.neutral_cards = 0
         self.cards_removed = 0
+        self.cards_copied = 0
+        self.hero_pts = [0.0, 0.0, 0.0]
         self.save_pt = 20.0
+        self.pending_card_op = CARD_OP_REMOVE
+        self.return_phase_after_card = PHASE_MAP
         self.gear = [[0, 0, 0], [0, 0, 0], [0, 0, 0]]
         self.gear_rec_match = [[0, 0, 0], [0, 0, 0], [0, 0, 0]]
         self.map_nodes = self._generate_map()
@@ -121,7 +141,39 @@ class ChaosMacroEnv:
         self.pending_gear: Optional[GearItem] = None
         self.return_phase_after_equip = PHASE_MAP
         self.event_has_convert_remove = False
+        self.pending_3cards: List[Tuple[bool, float, bool]] = []
+        self.pending_3cards_can_skip = True
+        self.return_phase_after_3cards = PHASE_MAP
+        self.pending_event_opts: List[Tuple[bool, float, bool]] = []
+        self.event_is_opening_destiny = False
+        self._spawn_opening_destiny()
         return self._get_obs(), self.get_action_mask()
+
+    def _spawn_opening_destiny(self) -> None:
+        opts = [
+            (True, 75.0, False),   # Remove 1 basic card (top meta opening!)
+            (False, 50.0, False),  # Gain +100g & small heal
+            (False, 60.0, True),   # Risky high-tier gear / epiphany
+        ]
+        self.rng.shuffle(opts)
+        self.pending_event_opts = opts
+        self.event_is_opening_destiny = True
+        self.phase = PHASE_EVENT
+
+    def _spawn_3card_choice(self, is_neutral_reward: bool = False, return_phase: int = PHASE_MAP) -> None:
+        cards: List[Tuple[bool, float, bool]] = []
+        god_idx = self.rng.randint(0, 2) if (not is_neutral_reward and self.rng.random() < 0.30) else -1
+        for i in range(3):
+            if is_neutral_reward:
+                cards.append((False, float(self.rng.randint(10, 35)), True))
+            else:
+                is_god = (i == god_idx)
+                score = float(self.rng.randint(55, 95) if is_god else self.rng.randint(15, 78))
+                cards.append((is_god, score, False))
+        self.pending_3cards = cards
+        self.pending_3cards_can_skip = is_neutral_reward
+        self.return_phase_after_3cards = return_phase
+        self.phase = PHASE_CARD_3CHOOSE
 
     def _generate_map(self) -> List[List[int]]:
         grid: List[List[int]] = []
@@ -166,6 +218,19 @@ class ChaosMacroEnv:
     @property
     def remove_cost(self) -> int:
         return 50 + 35 * self.cards_removed
+
+    @staticmethod
+    def _scaling_pt(count: int) -> float:
+        return float((0, 10, 30, 50, 70)[min(4, max(0, count))])
+
+    def next_remove_pt(self, hero: int = 0) -> float:
+        return self._scaling_pt(self.hero_removes[hero]) + 20.0
+
+    def next_copy_pt(self, hero: int = 0) -> float:
+        return self._scaling_pt(self.hero_copies[hero]) + 10.0
+
+    def can_spend_pt(self, hero: int, cost: float) -> bool:
+        return self.hero_pts[hero] + cost <= self.SAVE_PT_CAP
 
     def remaining_shops_estimate(self) -> int:
         return sum(1 for lyr in range(self.layer, self.TOTAL_LAYERS) if NODE_SHOP in self.map_nodes[lyr])
@@ -236,16 +301,26 @@ class ChaosMacroEnv:
             mask[ACT_MAP_TOP:ACT_MAP_BOT + 1] = 1.0
         elif self.phase == PHASE_SHOP:
             mask[ACT_SHOP_LEAVE] = 1.0
-            if self.shop_can_remove and self.basic_cards > 2 and self.gold >= self.remove_cost:
+            if (
+                self.shop_can_remove
+                and self.basic_cards > 2
+                and self.gold >= self.remove_cost
+                and any(self.hero_basics[h] > 0 and self.can_spend_pt(h, self.next_remove_pt(h)) for h in range(3))
+            ):
                 mask[ACT_SHOP_REMOVE] = 1.0
             if self.shop_items[0] is not None and self.gold >= self.shop_items[0].price:
                 mask[ACT_SHOP_BUY_0] = 1.0
             if self.shop_items[1] is not None and self.gold >= self.shop_items[1].price:
                 mask[ACT_SHOP_BUY_1] = 1.0
-            if self.shop_has_epiphany and self.gold >= self.shop_epiphany_cost:
+            if (
+                self.shop_has_epiphany
+                and self.gold >= self.shop_epiphany_cost
+                and any(self.can_spend_pt(h, 20.0) for h in range(3))
+            ):
                 mask[ACT_SHOP_EPIPHANY] = 1.0
         elif self.phase == PHASE_EQUIP:
             mask[ACT_EQUIP_HERO_0:ACT_EQUIP_HERO_2 + 1] = 1.0
+            mask[ACT_SKIP] = 1.0
         elif self.phase == PHASE_CAMP:
             mask[ACT_CAMP_REST] = 1.0
             if self.gold >= 50:
@@ -257,6 +332,23 @@ class ChaosMacroEnv:
                 mask[ACT_CAMP_MEDITATE] = 1.0
         elif self.phase == PHASE_EVENT:
             mask[ACT_EVENT_SAFE:ACT_EVENT_SKIP + 1] = 1.0
+        elif self.phase == PHASE_CARD_HERO:
+            mask[ACT_CAMP_LEAVE] = 1.0
+            for h in range(3):
+                if self.pending_card_op == CARD_OP_REMOVE:
+                    if self.basic_cards > 2 and self.hero_basics[h] > 0 and self.can_spend_pt(h, self.next_remove_pt(h)):
+                        mask[ACT_EQUIP_HERO_0 + h] = 1.0
+                elif self.pending_card_op == CARD_OP_COPY:
+                    if self.can_spend_pt(h, self.next_copy_pt(h)):
+                        mask[ACT_EQUIP_HERO_0 + h] = 1.0
+                else:
+                    if self.can_spend_pt(h, 20.0):
+                        mask[ACT_EQUIP_HERO_0 + h] = 1.0
+        elif self.phase == PHASE_CARD_3CHOOSE:
+            for i in range(min(3, len(self.pending_3cards))):
+                mask[ACT_CARD_0 + i] = 1.0
+            if self.pending_3cards_can_skip:
+                mask[ACT_SKIP] = 1.0
         return mask
 
     def _get_obs(self) -> np.ndarray:
@@ -273,7 +365,12 @@ class ChaosMacroEnv:
         obs[9] = min(1.5, self.save_pt / self.SAVE_PT_CAP)
         obs[10] = min(2.0, self.team_power() / 350.0)
         obs[11] = self.deck_consistency() / 1.5
-        obs[12 + self.phase] = 1.0
+        if 0 <= self.phase < 5:
+            obs[12 + self.phase] = 1.0
+        elif self.phase == PHASE_CARD_3CHOOSE:
+            obs[57] = 1.0
+        elif self.phase == PHASE_CARD_HERO:
+            obs[58] = 1.0
         idx = 17
         for h in range(3):
             for s in range(3):
@@ -299,7 +396,25 @@ class ChaosMacroEnv:
                 obs[base + 1] = it.tier / 4.0
                 obs[base + 2] = max(-0.5, min(1.5, max(self.gear_marginal_gain(it, h) for h in range(3)) / 40.0))
                 obs[base + 3] = 1.0 if self.gold >= it.price else 0.0
-        if self.pending_gear is not None:
+        if self.phase == PHASE_CARD_3CHOOSE:
+            for i, (is_god, sc, is_neut) in enumerate(self.pending_3cards[:3]):
+                base = 51 + i * 3
+                obs[base] = 1.0 if is_god else 0.0
+                obs[base + 1] = min(1.5, sc / 80.0)
+                obs[base + 2] = 1.0 if is_neut else 0.0
+            obs[60] = 1.0 if self.pending_3cards_can_skip else 0.0
+        elif self.phase == PHASE_EVENT:
+            for i, (is_rem, sc, is_risk) in enumerate(self.pending_event_opts[:3]):
+                base = 51 + i * 3
+                obs[base] = 1.0 if is_rem else 0.0
+                obs[base + 1] = min(1.5, sc / 80.0)
+                obs[base + 2] = 1.0 if is_risk else 0.0
+        elif self.phase == PHASE_CARD_HERO:
+            obs[59] = self.pending_card_op / 2.0
+            for h in range(3):
+                obs[60 + h] = min(1.5, self.hero_pts[h] / self.SAVE_PT_CAP)
+            obs[63] = (self.hero_basics[0] / 3.0) if self.pending_card_op == CARD_OP_REMOVE else min(1.5, self.cards_copied / 3.0)
+        elif self.pending_gear is not None:
             pg = self.pending_gear
             obs[59] = pg.tier / 4.0
             obs[60] = pg.slot / 2.0
@@ -325,11 +440,11 @@ class ChaosMacroEnv:
                 self._advance_layer()
             elif action == ACT_SHOP_REMOVE:
                 self.gold -= self.remove_cost
-                self.basic_cards = max(2, self.basic_cards - 1)
-                self.cards_removed += 1
-                self.save_pt += 18.0
                 self.shop_can_remove = False
-                reward += 0.22
+                self.pending_card_op = CARD_OP_REMOVE
+                self.return_phase_after_card = PHASE_SHOP
+                self.phase = PHASE_CARD_HERO
+                reward += 0.04
             elif action in (ACT_SHOP_BUY_0, ACT_SHOP_BUY_1):
                 slot_i = 0 if action == ACT_SHOP_BUY_0 else 1
                 item = self.shop_items[slot_i]
@@ -343,25 +458,80 @@ class ChaosMacroEnv:
                 reward += 0.05
             elif action == ACT_SHOP_EPIPHANY:
                 self.gold -= self.shop_epiphany_cost
-                self.core_epiphanies += 1
-                self.save_pt += 14.0
                 self.shop_has_epiphany = False
-                reward += 0.28
+                self.pending_card_op = CARD_OP_EPIPHANY
+                self.return_phase_after_card = PHASE_SHOP
+                self.phase = PHASE_CARD_HERO
+                reward += 0.04
         elif self.phase == PHASE_EQUIP:
-            hero = action - ACT_EQUIP_HERO_0
             item = self.pending_gear
             assert item is not None
-            gain = self.gear_marginal_gain(item, hero)
-            was_empty = self.gear[hero][item.slot] == 0
-            self.gear[hero][item.slot] = item.tier
-            self.gear_rec_match[hero][item.slot] = 1 if (item.rec_hero == hero or item.rec_hero == -1) else 0
-            self.save_pt += 4.0 * item.tier
-            self.pending_gear = None
-            reward += max(-0.20, min(0.35, gain / 120.0)) + (0.06 if was_empty else 0.0)
+            if action == ACT_SKIP:
+                self.gold += 60
+                self.pending_gear = None
+                reward += 0.08
+            else:
+                hero = action - ACT_EQUIP_HERO_0
+                gain = self.gear_marginal_gain(item, hero)
+                was_empty = self.gear[hero][item.slot] == 0
+                self.gear[hero][item.slot] = item.tier
+                self.gear_rec_match[hero][item.slot] = 1 if (item.rec_hero == hero or item.rec_hero == -1) else 0
+                self.save_pt = max(self.save_pt, max(self.hero_pts))
+                self.pending_gear = None
+                reward += max(-0.20, min(0.35, gain / 120.0)) + (0.06 if was_empty else 0.0)
             if self.return_phase_after_equip == PHASE_SHOP:
                 self.phase = PHASE_SHOP
             else:
                 self.phase = PHASE_MAP
+                self._advance_layer()
+        elif self.phase == PHASE_CARD_3CHOOSE:
+            if action == ACT_SKIP:
+                all_neut = all(c[2] for c in self.pending_3cards)
+                reward += 0.16 if all_neut else -0.05
+            else:
+                c_idx = max(0, min(len(self.pending_3cards) - 1, action - ACT_CARD_0))
+                is_god, sc, is_neut = self.pending_3cards[c_idx]
+                if is_neut:
+                    self.neutral_cards += 1
+                    self.hero_pts[2] = min(self.SAVE_PT_CAP, self.hero_pts[2] + 20.0)
+                    reward -= 0.12
+                else:
+                    self.core_epiphanies += 1
+                    if is_god:
+                        self.god_epiphanies += 1
+                        self.hero_pts[0] = min(self.SAVE_PT_CAP, self.hero_pts[0] + 20.0)
+                    reward += (0.34 if is_god else 0.0) + 0.25 * (sc / 80.0)
+                self.save_pt = max(self.hero_pts)
+            self.phase = self.return_phase_after_3cards
+            if self.phase == PHASE_MAP:
+                self._advance_layer()
+        elif self.phase == PHASE_CARD_HERO:
+            if action != ACT_CAMP_LEAVE:
+                h = max(0, min(2, action - ACT_EQUIP_HERO_0))
+                if self.pending_card_op == CARD_OP_REMOVE:
+                    pt_cost = self.next_remove_pt(h)
+                    self.hero_basics[h] = max(0, self.hero_basics[h] - 1)
+                    self.basic_cards = max(2, self.basic_cards - 1)
+                    self.hero_removes[h] += 1
+                    self.cards_removed += 1
+                    self.hero_pts[h] += pt_cost
+                    reward += 0.24 if h == 0 else 0.14
+                elif self.pending_card_op == CARD_OP_COPY:
+                    pt_cost = self.next_copy_pt(h)
+                    self.hero_copies[h] += 1
+                    self.cards_copied += 1
+                    self.core_epiphanies += 1
+                    self.hero_pts[h] += pt_cost
+                    reward += 0.28 if h == 0 else 0.16
+                else:
+                    self.hero_epis[h] += 1
+                    self.core_epiphanies += 1
+                    self.god_epiphanies += 1
+                    self.hero_pts[h] += 20.0
+                    reward += 0.28 if h == 0 else 0.18
+                self.save_pt = max(self.hero_pts)
+            self.phase = self.return_phase_after_card
+            if self.phase == PHASE_MAP:
                 self._advance_layer()
         elif self.phase == PHASE_CAMP:
             if action == ACT_CAMP_EPIPHANY:
@@ -398,22 +568,21 @@ class ChaosMacroEnv:
             self.phase = PHASE_MAP
             self._advance_layer()
         elif self.phase == PHASE_EVENT:
-            if action == ACT_EVENT_SAFE:
-                if self.event_has_convert_remove and self.basic_cards > 2:
-                    self.basic_cards -= 1
-                    self.cards_removed += 1
-                    self.save_pt += 6.0
-                    self.gold += 45
-                    reward += 0.26
-                else:
-                    self.hp = min(1.0, self.hp + 0.14)
-                    self.gold += 55
-                    reward += 0.09
-                self.phase = PHASE_MAP
-                self._advance_layer()
-            elif action == ACT_EVENT_RISKY:
-                self.hp -= 0.15 * self.difficulty
-                self.stress = min(1.0, self.stress + 0.16)
+            opt_idx = max(0, min(len(self.pending_event_opts) - 1, action - ACT_EVENT_SAFE))
+            is_rem, sc, is_risk = self.pending_event_opts[opt_idx]
+            was_opening = self.event_is_opening_destiny
+            self.event_is_opening_destiny = False
+            if is_rem and self.basic_cards > 2:
+                self.pending_card_op = CARD_OP_REMOVE
+                self.return_phase_after_card = PHASE_MAP
+                self.phase = PHASE_CARD_HERO
+                reward += 0.10
+                if was_opening:
+                    self.layer = max(0, self.layer - 1)
+            elif is_risk:
+                if not was_opening:
+                    self.hp -= 0.15 * self.difficulty
+                    self.stress = min(1.0, self.stress + 0.16)
                 if self.hp <= 0.0:
                     self.done = True
                     self.won = False
@@ -421,19 +590,23 @@ class ChaosMacroEnv:
                 else:
                     self.gold += 60
                     if self.rng.random() < 0.55:
-                        self.core_epiphanies += 1
-                        self.save_pt += 14.0
-                        reward += 0.24
-                        self.phase = PHASE_MAP
-                        self._advance_layer()
+                        self._spawn_3card_choice(is_neutral_reward=False, return_phase=PHASE_MAP)
+                        if was_opening:
+                            self.layer = max(0, self.layer - 1)
                     else:
                         self.pending_gear = self._roll_gear(min_tier=2, max_tier=4, for_shop=False)
                         self.return_phase_after_equip = PHASE_MAP
                         self.phase = PHASE_EQUIP
                         reward += 0.12
+                        if was_opening:
+                            self.layer = max(0, self.layer - 1)
             else:
+                self.hp = min(1.0, self.hp + 0.14)
+                self.gold += (100 if was_opening else 55)
+                reward += 0.09
                 self.phase = PHASE_MAP
-                self._advance_layer()
+                if not was_opening:
+                    self._advance_layer()
         return self._get_obs(), float(reward), self.done, {"won": self.won}
 
     def _enter_node(self, node: int) -> float:
@@ -453,7 +626,15 @@ class ChaosMacroEnv:
             self.phase = PHASE_CAMP
             return 0.0
         if node == NODE_EVENT:
-            self.event_has_convert_remove = (self.rng.random() < 0.40)
+            has_rem = (self.rng.random() < 0.45)
+            opts = [
+                (has_rem, 75.0 if has_rem else 45.0, False),
+                (False, 65.0, True),
+                (False, 30.0, False),
+            ]
+            self.rng.shuffle(opts)
+            self.pending_event_opts = opts
+            self.event_is_opening_destiny = False
             self.phase = PHASE_EVENT
             return 0.0
         return self._resolve_combat(node)
@@ -471,9 +652,13 @@ class ChaosMacroEnv:
                 return -3.0
             self.combats_cleared += 1
             self.gold += int(68 + 28 * progress)
-            if self.rng.random() < (0.24 if self.stress >= 0.35 else 0.16):
-                self.core_epiphanies += 1
-                self.save_pt += 12.0
+            r_post = self.rng.random()
+            if r_post < (0.24 if self.stress >= 0.35 else 0.16):
+                self._spawn_3card_choice(is_neutral_reward=False, return_phase=PHASE_MAP)
+                return 0.08
+            if r_post < 0.40:
+                self._spawn_3card_choice(is_neutral_reward=True, return_phase=PHASE_MAP)
+                return 0.08
             self._advance_layer()
             return 0.08
         if node == NODE_ELITE:
@@ -595,9 +780,21 @@ def heuristic_policy(env: ChaosMacroEnv, mask: np.ndarray) -> int:
             return ACT_CAMP_MEDITATE
         return ACT_CAMP_REST if env.hp < 0.85 or env.stress > 0.30 else ACT_CAMP_LEAVE
     if env.phase == PHASE_EVENT:
-        if env.event_has_convert_remove and env.basic_cards > 2:
-            return ACT_EVENT_SAFE
-        return ACT_EVENT_RISKY if env.hp > 0.55 else ACT_EVENT_SAFE
+        for i, (is_rem, sc, is_risk) in enumerate(env.pending_event_opts):
+            if is_rem and env.basic_cards > 2:
+                return ACT_EVENT_SAFE + i
+        for i, (is_rem, sc, is_risk) in enumerate(env.pending_event_opts):
+            if is_risk and env.hp > 0.55:
+                return ACT_EVENT_SAFE + i
+        return ACT_EVENT_SAFE
+    if env.phase == PHASE_CARD_3CHOOSE:
+        if all(c[2] for c in env.pending_3cards) and mask[ACT_SKIP] > 0.5:
+            return ACT_SKIP
+        best_i = max(range(len(env.pending_3cards)), key=lambda i: (1000.0 if env.pending_3cards[i][0] else 0.0) + env.pending_3cards[i][1])
+        return ACT_CARD_0 + best_i
+    if env.phase == PHASE_CARD_HERO:
+        legal = [h for h in range(3) if mask[ACT_EQUIP_HERO_0 + h] > 0.5]
+        return (ACT_EQUIP_HERO_0 + legal[0]) if legal else ACT_CAMP_LEAVE
     return int(np.flatnonzero(mask > 0.5)[0])
 
 
@@ -831,7 +1028,7 @@ if __name__ == "__main__":
     p.add_argument("--difficulty", type=float, default=float(os.environ.get("RL_DIFFICULTY", "1.15")))
     p.add_argument("--hidden", type=int, default=int(os.environ.get("RL_HIDDEN", "128")))
     p.add_argument("--lr", type=float, default=float(os.environ.get("RL_LR", "3e-4")))
-    p.add_argument("--out", type=str, default=os.environ.get("RL_OUT", "/content/out/rl_macro_v3.pt"))
+    p.add_argument("--out", type=str, default=os.environ.get("RL_OUT", "/content/out/rl_macro_v5.pt"))
     p.add_argument("--resume", type=str, default=os.environ.get("RL_RESUME", ""))
     args, _ = p.parse_known_args()
     train_vectorized(

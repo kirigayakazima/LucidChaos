@@ -23,6 +23,7 @@ from ..logic.watchdog import Watchdog
 
 from ..logic.story_pusher import StoryPusher
 from ..router.scene_types import SceneType, should_activate_speed, text_locked_scene
+from ..rl.run_state import LIVE_RUN_STATE
 
 logger = logging.getLogger("Orchestrator")
 
@@ -366,6 +367,9 @@ class ChaosOrchestrator:
         route = getattr(game_state, "route", None)
         if route in self._IN_RUN_SCENES:
             if not self._in_active_run:
+                LIVE_RUN_STATE.reset()
+                if hasattr(self, "path_planner") and self.path_planner is not None:
+                    self.path_planner.reset_full_map_cache()
                 self._in_active_run = True
                 self._run_finishing = False
                 self._outer_hub_streak = 0

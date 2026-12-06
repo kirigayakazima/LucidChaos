@@ -36,6 +36,14 @@ class InputController:
     def _make_lparam(cx: int, cy: int) -> int:
         return (cy << 16) | (cx & 0xFFFF)
 
+    def _to_win_client(self, vx: int, vy: int) -> Tuple[int, int]:
+        """Map active 16:9 viewport coordinates `(vx, vy)` to raw Win32 client coords."""
+        try:
+            pad_x, pad_y, _, _ = self.window.get_viewport_offset()
+            return int(vx + pad_x), int(vy + pad_y)
+        except Exception:
+            return int(vx), int(vy)
+
     def click_client(self, cx: int, cy: int, delay_after: float = 0.2, jitter: int = 4, label: Optional[str] = None,
                      press_ms: int = 50, move_gap_ms: int = 10,
                      clicks: int = 1, click_gap_ms: int = 65):
@@ -69,19 +77,14 @@ class InputController:
                 pass
 
         hwnd = self.window.hwnd
-        lparam = self._make_lparam(cx, cy)
+        wcx, wcy = self._to_win_client(cx, cy)
+        lparam = self._make_lparam(wcx, wcy)
         self.last_action = f"click_client({cx},{cy}) {label or ''}".strip()
 
         try:
-            # 「人手式靠近」：当调用方显式要求较长的 hover 前置时间（见 _BUBBLE_CLICK_*）时，
-            # 先发一个**偏离目标几十像素的中间点**，再发目标点，最后才按下 —— 完全模拟人手
-            # "移过去 → 停一下 → 点"的过程。
-            # 动机（真机观察）：场景里的问号 🔍 是**世界空间**交互，主人发现"把真实鼠标移过去才生效"，
-            # 说明它可能依赖 hover 状态/射线拾取；多给两个 move 事件 + 更多帧时间，是最不侵入的尝试
-            # （依然**不移动真实光标**）。
             if move_gap_ms >= 200:
                 try:
-                    _, _, cw, ch = self.window.get_client_rect()
+                    _, _, cw, ch = self.window.get_viewport_offset()
                 except Exception:  # noqa: BLE001
                     cw, ch = 0, 0
                 off_x = random.choice((-1, 1)) * random.randint(28, 56)
@@ -90,7 +93,8 @@ class InputController:
                 if cw and ch:
                     ax = max(0, min(ax, cw - 1))
                     ay = max(0, min(ay, ch - 1))
-                win32gui.PostMessage(hwnd, win32con.WM_MOUSEMOVE, 0, self._make_lparam(ax, ay))
+                wax, way = self._to_win_client(ax, ay)
+                win32gui.PostMessage(hwnd, win32con.WM_MOUSEMOVE, 0, self._make_lparam(wax, way))
                 time.sleep(move_gap_ms / 3000.0)
                 win32gui.PostMessage(hwnd, win32con.WM_MOUSEMOVE, 0, lparam)
                 time.sleep(move_gap_ms / 1000.0 * (2.0 / 3.0))
@@ -219,7 +223,9 @@ class InputController:
                 raise RuntimeError("Game window not found for drag.")
 
         hwnd = self.window.hwnd
-        start_lparam = self._make_lparam(start_cx, start_cy)
+        wsx, wsy = self._to_win_client(start_cx, start_cy)
+        wex, wey = self._to_win_client(end_cx, end_cy)
+        start_lparam = self._make_lparam(wsx, wsy)
 
         try:
             win32gui.PostMessage(hwnd, win32con.WM_MOUSEMOVE, 0, start_lparam)
@@ -229,12 +235,12 @@ class InputController:
 
             dt = duration / max(1, steps)
             for i in range(1, steps + 1):
-                curr_x = int(start_cx + (end_cx - start_cx) * (i / steps))
-                curr_y = int(start_cy + (end_cy - start_cy) * (i / steps))
+                curr_x = int(wsx + (wex - wsx) * (i / steps))
+                curr_y = int(wsy + (wey - wsy) * (i / steps))
                 win32gui.PostMessage(hwnd, win32con.WM_MOUSEMOVE, win32con.MK_LBUTTON, self._make_lparam(curr_x, curr_y))
                 time.sleep(dt)
 
-            end_lparam = self._make_lparam(end_cx, end_cy)
+            end_lparam = self._make_lparam(wex, wey)
             time.sleep(0.05)
             win32gui.PostMessage(hwnd, win32con.WM_LBUTTONUP, 0, end_lparam)
             time.sleep(0.1)

@@ -22,7 +22,7 @@ class ScreenCapture:
             if not self.window.find_window():
                 return None
 
-        sx, sy, w, h = self.window.get_client_rect()
+        sx, sy, w, h = self.window.get_viewport_rect()
         if w <= 0 or h <= 0:
             return None
 

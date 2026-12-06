@@ -22,6 +22,7 @@ from ..state.screen_state import GameState, ScreenState
 from ..router.scene_types import SceneType
 from .target_manager import TargetManager, resolve_build_preferences
 from .action_runner import ActionLadder, Attempt, StuckDetector
+from ..rl.run_state import LIVE_RUN_STATE
 
 logger = logging.getLogger("NodeEngine")
 
@@ -248,6 +249,39 @@ class NodeDecisionEngine:
         ]) or (any(w in text_corpus for w in ["裝備", "装备", "装備"]) and has_red)
         return (has_red and has_orange) or has_equip_kw
 
+    def parse_hero_pt_caps(
+        self,
+        targets,
+        row_bounds: tuple = ((0.18, 0.40), (0.40, 0.62), (0.62, 0.84)),
+        x_min: float = 0.35,
+        x_max: float = 1.0,
+    ) -> Dict[int, tuple]:
+        """
+        解析界面中各战斗员的模糊记忆点数上限 (`cur_pt / max_pt`，如 `140/140pt`)，
+        同步更新 `self.econ.hero_pts` 与 `self.econ.pt_cap`。
+        """
+        caps: Dict[int, tuple] = {}
+        for t in (targets or []):
+            txt = getattr(t, "text", "") or ""
+            loc = getattr(t, "center_rel", None)
+            if loc is None or not (x_min <= loc[0] <= x_max):
+                continue
+            m = re.search(r"(\d+)\s*/\s*(\d+)\s*pt", txt, re.IGNORECASE)
+            if not m:
+                continue
+            cur_p, max_p = int(m.group(1)), int(m.group(2))
+            for idx, (y1, y2) in enumerate(row_bounds):
+                if y1 <= loc[1] <= y2:
+                    h_num = idx + 1
+                    caps[h_num] = (cur_p, max_p)
+                    if getattr(self, "econ", None) is not None and 1 <= h_num <= 3:
+                        self.econ.hero_pts[h_num - 1] = cur_p
+                        self.econ.pt_cap = max_p
+                    break
+        if caps and getattr(self, "econ", None) is not None:
+            LIVE_RUN_STATE.sync_vitals(hero_pts=self.econ.hero_pts, pt_cap=self.econ.pt_cap)
+        return caps
+
     def handle_equip_selection(self, state: GameState, raw_img: Optional[np.ndarray] = None) -> bool:
         """
         Handle Equipment Choice (二选一装备挑选) & Equipment Assignment (分配给战斗员).
@@ -270,6 +304,46 @@ class NodeDecisionEngine:
 
         h, w = raw_img.shape[:2]
         text_corpus = " ".join(state.raw_texts) if state else ""
+
+        # -------------------------------------------------------------
+        # 最优前置门禁：商店购买预览页（購買卡牌 / 購買裝備 / 取消 + 購買）
+        # 必须在卡牌奖励分配之前拦截！否则商店買卡预览中的「跳過/欲領取」坐标 (0.700, 0.930) 正好踩中橙色【購買】按钮！
+        # -------------------------------------------------------------
+        is_shop_buy_preview = any(
+            k in text_corpus for k in ("購買卡牌", "购买卡牌", "購卡牌", "购卡牌", "購買裝備", "购买装备", "購買", "购买", "購置")
+        ) or ("取消" in text_corpus and not any(k in text_corpus for k in ("提煉", "提炼", "提烦")))
+        if is_shop_buy_preview:
+            path_cfg_prev = (self.config or {}).get("path_planning", {}) or {}
+            allow_shop_cards = bool(path_cfg_prev.get("shop_allow_buy_cards", False))
+            is_explicit_buy_card = any(k in text_corpus for k in ("購買卡牌", "购买卡牌", "購卡牌", "购卡牌"))
+            has_equip_stat = any(
+                k in text_corpus for k in ("長按穿戴中", "长按穿戴中")
+            ) or bool(re.search(
+                r"(攻擊力|攻击力|攻擎力|防禦力|防御力|防微力|HP)\s*\+\s*\d+|\+\s*\d+\s*(攻擊力|攻击力|攻擎力|防禦力|防御力|HP)",
+                text_corpus,
+                re.IGNORECASE,
+            ))
+            is_card_preview = is_explicit_buy_card or (
+                any(k in text_corpus for k in ("技能", "攻擊", "攻擎", "強化", "强化", "中立", "卡牌", "卡片", "消滅", "保留", "無法獲得", "欲領取", "欲领取"))
+                and not has_equip_stat
+            )
+            if (not allow_shop_cards) and is_card_preview:
+                logger.warning("【商店买卡门禁】拦截到商店卡牌购买预览 -> 严禁购买商店卡片，立刻点击【取消】+ ESC 退出！")
+                self.ctx.input.click_rel(0.360, 0.925, delay_after=0.8, label="【商店门禁】取消买卡")
+                self.ctx.input.tap_action("cancel", delay_after=0.8, label="【商店门禁】ESC取消买卡")
+                return True
+            if raw_img is not None and raw_img.size > 0:
+                buy_crop = raw_img[int(0.88 * h):int(0.97 * h), int(0.51 * w):int(0.76 * w)]
+                hsv_buy = cv2.cvtColor(buy_crop, cv2.COLOR_BGR2HSV) if buy_crop.size > 0 else None
+                buy_is_orange = (
+                    hsv_buy is not None
+                    and np.count_nonzero(cv2.inRange(hsv_buy, np.array([8, 120, 140]), np.array([25, 255, 255]))) >= 1500
+                )
+                if not buy_is_orange:
+                    logger.warning("【商店购买拦截】检测到商店装备购买预览且金币不足（購買按钮灰置）-> 立刻按 ESC / 点击【取消】退出！")
+                    self.ctx.input.click_rel(0.360, 0.925, delay_after=0.8, label="【商店】取消购买(金币不足)")
+                    self.ctx.input.tap_action("cancel", delay_after=0.8, label="【商店】ESC取消购买")
+                    return True
 
         # -------------------------------------------------------------
         # 分支 1：卡牌奖励战斗员分配（「請選擇欲領取卡牌的戰鬥員」）
@@ -299,14 +373,16 @@ class NodeDecisionEngine:
 
             # 官方快捷键：[F1] 跳過 (0.700, 0.930) / [ENTER] 確認 (0.890, 0.925)
             if skip_neutral and is_neutral_card and stuck_cnt < 3:
-                logger.info("【中立卡跳过】检测到中立卡牌分配，按主人规则跳过不存入战斗员（官方快捷键: [F1] 跳過 / 点击 0.700, 0.930）...")
+                logger.info("【中立卡跳过】检测到中立卡牌分配，按主人规则跳过不存入战斗员（官方快捷键: [F1] 跳過）...")
                 import win32con
                 self.ctx.input.send_key(win32con.VK_F1, delay_after=1.0, label="【中立卡跳过】跳过(F1)")
-                self.ctx.input.click_rel(0.700, 0.930, delay_after=1.5, label="【中立卡跳过】点击跳过")
+                if not is_shop_buy_preview:
+                    self.ctx.input.click_rel(0.700, 0.930, delay_after=1.5, label="【中立卡跳过】点击跳过")
                 return True
 
             row_bounds = [(0.20, 0.40), (0.41, 0.61), (0.62, 0.82)]
             hero_click_ys = [0.290, 0.510, 0.730]
+            hero_pts = self.parse_hero_pt_caps(targets, row_bounds=row_bounds, x_min=0.35, x_max=1.0)
 
             available_heroes = []
             recommended_heroes = []
@@ -316,22 +392,29 @@ class NodeDecisionEngine:
                 row_tgts = [t for t in targets if t.center_rel[0] >= 0.35 and y1 <= t.center_rel[1] <= y2]
                 row_texts = [getattr(t, "text", "") for t in row_tgts]
 
-                # 检测是否被禁用（中立卡职业限制：如「無法獲得獵人」、「無法獲得心靈術士」）
+                # 检测是否被禁用（中立卡职业限制：如「無法獲得獵人」、「無法獲得心靈術士」）或已达记忆上限 (X/140pt)
                 is_disabled = any(
-                    any(k in txt for k in ["無法獲得", "无法获得", "無法", "无法", "瘦得", "無法得", "无法得"])
+                    any(k in txt for k in ["無法獲得", "无法获得", "無法", "无法", "瘦得", "無法得", "无法得", "記憶上限", "记忆上限"])
                     for txt in row_texts
                 )
+                pt_info = hero_pts.get(hero_num)
+                is_pt_capped = (pt_info is not None and pt_info[0] >= pt_info[1])
 
-                if is_disabled:
-                    logger.info(f"【卡牌领奖分配】战斗员 {hero_num} 无法获取此卡牌（包含无法获得标签: {row_texts}），跳过...")
+                if is_disabled or is_pt_capped:
+                    why = f"记忆已满 {pt_info[0]}/{pt_info[1]}pt" if is_pt_capped else f"无法获得标签 {row_texts}"
+                    logger.info(f"【卡牌领奖分配】战斗员 {hero_num} 不可用 ({why})，跳过...")
                 else:
                     available_heroes.append(hero_num)
                     if any(any(k in txt for k in ["推薦", "推荐"]) for txt in row_texts):
                         recommended_heroes.append(hero_num)
 
-            if not available_heroes:
-                logger.warning("【卡牌领奖分配】未能识别出可用战斗员，兜底尝试第 1 位战斗员...")
-                available_heroes = [1]
+            # 若全部角色都受限/达到记忆上限，或卡住 >= 2 轮，直接按 F1 跳过，绝不死磕！
+            if not available_heroes or stuck_cnt >= 2:
+                logger.warning(f"【卡牌领奖分配】无可用未满记忆角色 (available={available_heroes}, stuck={stuck_cnt}) -> 按 F1 跳过！")
+                import win32con
+                self.ctx.input.send_key(win32con.VK_F1, delay_after=1.0, label="【卡牌领奖】记忆上限跳过(F1)")
+                self.ctx.input.click_rel(0.700, 0.930, delay_after=1.2, label="【卡牌领奖】点击跳过")
+                return True
 
             # 雪上凝結赛季/记忆卡片（如 記憶：約定 / 記憶：怨魁 / [記憶／幕] 等）：
             # 绝不能塞给 1 号位主C（羅斯薇瑟，会污染片鱗合體明滅劍卡组且占存档 pt）！
@@ -587,21 +670,14 @@ class NodeDecisionEngine:
         # -------------------------------------------------------------
         # 阶段四：战斗员分配界面（請選擇戰鬥員）
         # -------------------------------------------------------------
-        # 先检查是否为【商店购买预览页】（底部左侧「取消」+ 右侧「購買 XXX」；免费掉落只有 跳過/確認，绝无「取消」）：
-        # 若右侧「購買」按钮为灰色（金币不足买不起，价格变红），立刻按 ESC / 点取消退出，绝不原地死点！
-        is_shop_buy_preview = any(k in text_corpus for k in ("取消", "購買", "购买", "購置"))
-        if is_shop_buy_preview and raw_img is not None and raw_img.size > 0:
-            buy_crop = raw_img[int(0.85 * h):int(0.93 * h), int(0.51 * w):int(0.76 * w)]
-            hsv_buy = cv2.cvtColor(buy_crop, cv2.COLOR_BGR2HSV) if buy_crop.size > 0 else None
-            buy_is_orange = (
-                hsv_buy is not None
-                and np.count_nonzero(cv2.inRange(hsv_buy, np.array([8, 120, 140]), np.array([25, 255, 255]))) >= 1500
-            )
-            if not buy_is_orange:
-                logger.warning("【商店购买拦截】检测到商店装备购买预览且金币不足（購買按钮灰置）-> 立刻按 ESC / 点击【取消】退出！")
-                self.ctx.input.click_rel(0.360, 0.890, delay_after=0.8, label="【商店】取消购买(金币不足)")
-                self.ctx.input.tap_action("cancel", delay_after=0.8, label="【商店】ESC取消购买")
-                return True
+        # 过场动画防抢跑护栏：如「萬全準備 LV.1」刚弹出装备卡、右侧 3 名战斗员列表尚未渲染（无 請選擇戰鬥員 / pt / 提煉）时，静默等待半秒，绝不盲点 1 号位！
+        has_hero_list_ui = any(
+            k in text_corpus for k in ("請選擇戰鬥員", "请选择战斗员", "選擇戰鬥員", "选择战斗员", "提煉", "提炼", "長按穿戴中", "长按穿戴中", "取消", "購買", "购买")
+        ) or bool(re.search(r"\d+\s*/\s*\d+\s*pt", text_corpus, re.IGNORECASE))
+        if not has_hero_list_ui and any(k in text_corpus for k in ("萬全準備", "万全准备", "LV.", "Lv.")):
+            logger.info("【获得装备 -> 动画防抢跑】右侧战斗员列表尚未弹出 -> 静默等待 0.5s，不盲点 1 号位...")
+            time.sleep(0.5)
+            return True
         # 三名战斗员与三个装备槽的坐标定义（含外框用于发光检测，内框用于空/满亮度检测）：
         # 槽位1=武器 (rx: 0.74~0.785), 槽位2=防具 (rx: 0.81~0.855), 槽位3=饰品 (rx: 0.88~0.925)
         # 战斗员行：行1=(0.26~0.36), 行2=(0.47~0.57), 行3=(0.68~0.78)
@@ -671,12 +747,28 @@ class NodeDecisionEngine:
         )
         preferred_order = [2, 3, 1] if is_support_gear else [1, 2, 3]
 
+        hero_pts = self.parse_hero_pt_caps(targets_eq, row_bounds=[(0.18, 0.40), (0.40, 0.62), (0.62, 0.84)], x_min=0.50, x_max=1.0)
+        capped_heroes = {h for h, (cur_p, max_p) in hero_pts.items() if cur_p >= max_p}
+        if capped_heroes:
+            logger.info(f"【获得装备 -> 记忆上限过滤】角色 {sorted(capped_heroes)} 已达记忆上限 ({ {h: hero_pts[h] for h in sorted(capped_heroes)} })，优先避开...")
+
+        # 若卡住 >= 2 轮（例如记忆上限导致確認灰置无法穿戴），立即点【提煉 (+60g)】或【返回/ESC】脱困！
+        if getattr(self, "_evt_stuck", 0) >= 2:
+            if any(k in text_corpus for k in ("提煉", "提炼")):
+                logger.warning("【获得装备 -> 记忆上限脱困】连续确认无效 -> 点击底部【提煉】转化为金币！")
+                self.ctx.input.click_rel(0.630, 0.890, delay_after=1.2, label="【装备】提炼脱困")
+                return True
+            logger.warning("【获得装备 -> 记忆上限脱困】连续确认无效 -> 按 ESC 返回！")
+            self.ctx.input.tap_action("cancel", delay_after=1.0, label="【装备】ESC返回")
+            return True
+
         rec_hero = None
         for t in targets_eq:
             txt = getattr(t, "text", "") or (t.get("text", "") if isinstance(t, dict) else "")
             loc = t.center_rel if hasattr(t, "center_rel") else None
             if loc is not None and loc[0] >= 0.52 and any(k in txt for k in ("推薦", "推荐", "推属", "推篤", "薦")):
-                rec_hero = 1 if loc[1] < 0.40 else (2 if loc[1] < 0.62 else 3)
+                # 实测 👍 推薦 胶囊位于各角色卡上边框：1号≈0.22 / 2号≈0.42 / 3号≈0.625 -> 阈值 <0.36 / <0.56 / >=0.56 绝不压线误判
+                rec_hero = 1 if loc[1] < 0.36 else (2 if loc[1] < 0.56 else 3)
                 break
 
         # 同步扫描 3x3 装备覆盖矩阵供 AlphaChaos PPO (<0.3ms) 评估边际收益
@@ -690,8 +782,10 @@ class NodeDecisionEngine:
         eq_kws = bp.get("equipment_keywords", {}) if bp.get("enabled", True) else {}
         item_score, item_hits = TargetManager.score_text_keywords(text_corpus, eq_kws)
         est_item_tier = 4 if item_score >= 60 else (3 if item_score >= 45 else 2)
-        econ = getattr(self, "econ_state", None)
+        econ = getattr(self, "econ_state", None) or getattr(self, "econ", None)
         prog_ratio = econ.progress_ratio if econ is not None else 0.5
+        LIVE_RUN_STATE.sync_gear_matrix(gear_tiers)
+        LIVE_RUN_STATE.sync_vitals(layer=int(round(prog_ratio * LIVE_RUN_STATE.total_layers)))
 
         rl_equip_hero = None
         rl_equip_note = ""
@@ -710,34 +804,37 @@ class NodeDecisionEngine:
         except Exception:  # noqa: BLE001
             pass
 
-        if empty_heroes:
-            if rec_hero is not None and rec_hero in empty_heroes:
+        uncapped_empty = [h_id for h_id in empty_heroes if h_id not in capped_heroes]
+        cand_empty = uncapped_empty or empty_heroes
+        if cand_empty:
+            if rec_hero is not None and rec_hero in cand_empty:
                 chosen_hero = rec_hero
                 logger.info(
-                    f"【获得装备 -> 补齐空槽+推荐】优先补齐空槽 {empty_heroes} 且命中系统【推薦】战斗员 {chosen_hero}！"
+                    f"【获得装备 -> 补齐空槽+推荐】优先补齐空槽 {cand_empty} 且命中系统【推薦】战斗员 {chosen_hero}！"
                 )
-            elif rl_equip_hero is not None and rl_equip_hero in empty_heroes:
+            elif rl_equip_hero is not None and rl_equip_hero in cand_empty:
                 chosen_hero = rl_equip_hero
-                logger.info(f"【获得装备 -> 补齐空槽+RL】空槽 {empty_heroes} | {rl_equip_note}")
+                logger.info(f"【获得装备 -> 补齐空槽+RL】空槽 {cand_empty} | {rl_equip_note}")
             else:
-                chosen_hero = next((h_id for h_id in preferred_order if h_id in empty_heroes), empty_heroes[0])
+                chosen_hero = next((h_id for h_id in preferred_order if h_id in cand_empty), cand_empty[0])
                 role_note = "辅助向装备->优先2/3号位" if is_support_gear else "输出/通用装->优先1号主C"
                 logger.info(
-                    f"【获得装备 -> 补齐空槽】优先补齐空槽 {empty_heroes}（绝不覆盖已装备角色；{role_note}）-> 分配给战斗员 {chosen_hero}！"
+                    f"【获得装备 -> 补齐空槽】优先补齐空槽 {cand_empty}（绝不覆盖已装备角色；{role_note}）-> 分配给战斗员 {chosen_hero}！"
                 )
-        elif rec_hero is not None:
+        elif rec_hero is not None and rec_hero not in capped_heroes:
             chosen_hero = rec_hero
             logger.info(f"【获得装备 -> 全满采纳推荐】三名角色均已穿戴 {slot_names[target_slot_idx]}，采纳系统【推薦】替换战斗员 {chosen_hero}...")
         else:
-            if rl_equip_hero is not None and not (rl_equip_hero == 1 and item_score < 45):
+            uncapped_all = [h_id for h_id in (3, 2, 1) if h_id not in capped_heroes]
+            if rl_equip_hero is not None and rl_equip_hero not in capped_heroes and not (rl_equip_hero == 1 and item_score < 45):
                 chosen_hero = rl_equip_hero
                 logger.info(f"【获得装备 -> 全满RL】{rl_equip_note} (词条分={item_score})")
-            elif item_score >= 45:
+            elif item_score >= 45 and 1 not in capped_heroes:
                 chosen_hero = 1
                 logger.info(f"【获得装备 -> 毕业替换】全员满槽且新装命中高分词条 {item_hits} (得分={item_score}) -> 替换给 1 号位主C！")
             else:
-                chosen_hero = 3
-                logger.info(f"【获得装备 -> 主C护装】全员满槽且新装得分={item_score}<45，避免顶掉 1 号位毕业装 -> 分配给 3 号位...")
+                chosen_hero = uncapped_all[0] if uncapped_all else 3
+                logger.info(f"【获得装备 -> 主C护装】全员满槽且新装得分={item_score}<45，避免顶掉 1 号位毕业装 -> 分配给 {chosen_hero} 号位...")
 
         try:
             from ..core.sample_logger import SAMPLE_LOGGER
@@ -761,7 +858,14 @@ class NodeDecisionEngine:
         time.sleep(0.3)
 
         # 5. 点击右下角橙色【確認】按钮 (0.890, 0.925 / ENTER)
-        logger.info("【获得装备】已选择目标战斗员，按 ENTER / 点击【確認】完成装备分配...")
+        LIVE_RUN_STATE.record_equip(
+            chosen_hero - 1,
+            target_slot_idx,
+            est_item_tier,
+            item_name=",".join(item_hits[:2]) if item_hits else slot_names[target_slot_idx],
+            rec_match=(rec_hero == chosen_hero),
+        )
+        logger.info(f"【获得装备】已选择目标战斗员，按 ENTER / 点击【確認】完成装备分配 | 【状态机更新】{LIVE_RUN_STATE.summary_str()}")
         if not self.ctx.input.tap_action("confirm", delay_after=1.2, label="【装备】ENTER确认分配"):
             self.ctx.input.click_area_rel(0.84, 0.88, 0.95, 0.95, delay_after=1.5, label="【装备】确认分配")
         self.ctx.input.click_rel(0.890, 0.925, delay_after=1.2, label="【装备】点击橙色確認")
@@ -871,16 +975,29 @@ class NodeDecisionEngine:
         # 更新「是否还停在同一幕」计数：卡住轮数 = 已经试过几张牌
         self._event_scene_same(raw_img)
         stuck_cnt = getattr(self, "_evt_stuck", 0)
+        text_corpus_ep = " ".join(state.raw_texts) if state is not None else ""
+
+        # 0. 卡组转换（「請選擇1張欲轉換的卡牌」）：必须早于神闪颜色检测，防止卡组中的金框卡牌触发误选！
+        if any(k in text_corpus_ep for k in ("欲轉換的卡牌", "欲转换的卡牌", "欲轉換", "欲转换")):
+            logger.info("【转换卡牌】检测到「請選擇1張欲轉換的卡牌」界面 -> 按规则直接按 F1 跳过，不污染卡组...")
+            self.ctx.input.send_key(0x70, delay_after=1.2, label="【转换卡牌】跳过(F1)")
+            return True
+
+        is_deck_grid_pick = any(
+            k in text_corpus_ep
+            for k in (
+                "欲複製的卡牌", "欲复制的卡牌", "欲複製", "欲复制",
+                "欲觸發靈光一閃", "欲触发灵光一闪", "觸發靈光一閃", "触发灵光一闪", "欲發靈光", "欲发灵光",
+                "選擇您的命運", "选择您的命运", "您的命運", "您的命运", "欲適用的命運",
+                "卡牌獎勵", "卡牌奖励", "欲獲得的卡牌", "欲获得的卡牌",
+            )
+        )
 
         # -------------------------------------------------------------
-        # 1. 优先检查是否存在「神闪」（金色包边专属卡牌）！
-        # 主人 2026/10/11 核心规则与真机特征：
-        # "又遇到了新的样式，灵感一闪，但是有神闪，看到左边卡的1下面的那个图标没有，而且卡片带有金色的包边就是神闪，
-        #  但是那个神闪的图标不一样都是这个样式，但是你可以通过包边金色来区分"
-        # 只要检测到神闪卡牌，最高优先级选定该神闪卡牌！
+        # 1. 优先检查是否存在「神闪」（金色包边专属卡牌，仅限灵光一闪 3选1）！
         # -------------------------------------------------------------
         from ..core.features import detect_god_epiphany_card
-        god_slot, god_det = detect_god_epiphany_card(raw_img)
+        god_slot, god_det = (None, {}) if is_deck_grid_pick else detect_god_epiphany_card(raw_img)
         if god_slot is not None and stuck_cnt == 0:
             logger.info(
                 f"【灵光一闪·神闪】发现场景中存在「神闪」专属强化卡牌！"
@@ -893,25 +1010,66 @@ class NodeDecisionEngine:
             self.ctx.input.tap_card(god_slot, delay_after=0.25, label=f"【选牌·神闪】按键{god_slot}")
             self.ctx.input.click_area_rel(grx1, y1, grx2, y2, delay_after=0.3, label=f"【选牌·神闪】第{god_slot}张卡牌")
             self.ctx.input.tap_action("confirm", delay_after=0.6, label="【选牌·神闪】确认(ENTER)")
+            LIVE_RUN_STATE.record_epiphany(is_god=True, card_name=f"slot{god_slot}")
             return True
 
         idx = ActionLadder.index_for(stuck_cnt,
                                      min(self._CARD_CHOICE_MAX, len(self._CARD_COLUMNS)))
         if stuck_cnt == 0 and state is not None:
-            bp = resolve_build_preferences(self.config)
-            if bp.get("enabled", True) and self.config.get("mode") == "galaxy_disaster":
-                card_cols = [(0.10, 0.37), (0.37, 0.63), (0.63, 0.90)]
-                best_idx, best_score, best_hits = TargetManager.pick_best_column(
-                    getattr(state, "targets", None) or [],
-                    card_cols,
-                    bp.get("epiphany_keywords", {}) or {},
-                    y_range=(0.15, 0.86),
-                )
-                if best_idx is not None and best_score > 0:
-                    idx = best_idx
-                    logger.info(
-                        f"【灵光一闪 -> 智能配卡】第 {idx + 1} 张卡命中配队构建词条 {best_hits} (得分={best_score}) -> 优先选定第 {idx + 1} 张卡！"
-                    )
+            tc_ep = " ".join(state.raw_texts or [])
+            card_cols = [(0.10, 0.37), (0.37, 0.63), (0.63, 0.90)]
+            targets_ep = getattr(state, "targets", None) or []
+
+            # A. 开局命运 3 选 1（選擇您的命運）：优先选「移除卡牌 / 刪除 / 忘卻」(+100)，并交由 AlphaChaos v5 PPO 评估
+            is_opening_destiny = any(w in tc_ep for w in ("選擇您的命運", "选择您的命运", "您的命運", "您的命运", "欲適用的命運"))
+            if is_opening_destiny:
+                destiny_kws = {"移除": 100, "刪除": 95, "删除": 95, "忘卻": 95, "忘却": 95, "靈光一閃": 70, "灵光一闪": 70, "裝備": 55, "装备": 55, "金幣": 40, "金币": 40}
+                opts_vec = []
+                col_scores = []
+                for x1, x2 in card_cols:
+                    col_txt = " ".join((getattr(t, "text", "") or "") for t in targets_ep if x1 <= getattr(t, "center_rel", (0, 0))[0] <= x2 and 0.15 <= getattr(t, "center_rel", (0, 0))[1] <= 0.86)
+                    sc, _ = TargetManager.score_text_keywords(col_txt, destiny_kws)
+                    is_rem = any(w in col_txt for w in ("移除", "刪除", "删除", "忘卻", "忘却"))
+                    is_risk = any(w in col_txt for w in ("HP", "壓力", "压力", "減少", "减少"))
+                    opts_vec.append((is_rem, float(sc), is_risk))
+                    col_scores.append(sc)
+                best_d = int(np.argmax(col_scores))
+                try:
+                    from ..rl.macro_advisor import RL_MACRO_ADVISOR
+                    adv = RL_MACRO_ADVISOR.advise_event_option(opts_vec, hp_ratio=getattr(state, "hp_ratio", None), progress_ratio=0.0)
+                    if adv is not None:
+                        best_d = adv[0]
+                        logger.info(f"【开局命运 -> PPO】{adv[2]} (得分={col_scores})")
+                except Exception:
+                    pass
+                idx = best_d
+            else:
+                # B. 3 选 1 中立卡奖励（卡牌獎勵 + F1 跳過）：结合 PPO 与主人规则，全是中立卡直接按 F1 跳过不污染卡组！
+                is_card_reward_3 = any(w in tc_ep for w in ("卡牌獎勵", "卡牌奖励", "欲獲得的卡牌", "欲获得的卡牌")) and any(w in tc_ep for w in ("F1", "跳過", "跳过"))
+                bp = resolve_build_preferences(self.config)
+                epi_kws = bp.get("epiphany_keywords", {}) if bp.get("enabled", True) else {}
+                cards_vec = []
+                col_scores = []
+                for x1, x2 in card_cols:
+                    col_txt = " ".join((getattr(t, "text", "") or "") for t in targets_ep if x1 <= getattr(t, "center_rel", (0, 0))[0] <= x2 and 0.15 <= getattr(t, "center_rel", (0, 0))[1] <= 0.86)
+                    sc, _ = TargetManager.score_text_keywords(col_txt, epi_kws)
+                    cards_vec.append((False, float(sc), is_card_reward_3))
+                    col_scores.append(sc)
+                if is_card_reward_3 and self.config.get("card_reward", {}).get("skip_neutral_cards", True):
+                    logger.info("【卡牌奖励3选1 -> 中立卡跳过】检测到 3 选 1 中立卡奖励界面 -> 直接按 F1 跳过，避免污染卡组！")
+                    self.ctx.input.send_key(0x70, delay_after=1.0, label="【中立卡3选1】跳过(F1)")
+                    return True
+                try:
+                    from ..rl.macro_advisor import RL_MACRO_ADVISOR
+                    adv = RL_MACRO_ADVISOR.advise_card_3choose(cards_vec, can_skip=False, progress_ratio=self.econ.progress_ratio)
+                    if adv is not None and adv[0] is not None and max(col_scores) > 0:
+                        idx = adv[0]
+                        logger.info(f"【灵光一闪 -> PPO+毕业词条】{adv[2]} (列分={col_scores})")
+                except Exception:
+                    pass
+                if max(col_scores) > 0 and idx == 0 and col_scores[0] < max(col_scores):
+                    idx = int(np.argmax(col_scores))
+                    logger.info(f"【灵光一闪 -> 智能配卡】第 {idx + 1} 张卡命中最高毕业词条分 ({col_scores[idx]}) -> 优先选定！")
         rx1, rx2 = self._CARD_COLUMNS[idx]
 
         if idx > 0:
@@ -948,6 +1106,54 @@ class NodeDecisionEngine:
         if is_trigger_epiphany_card:
             kind_cn = "复制卡牌" if is_copy_card else "触发灵光一闪选牌"
             logger.info(f"【{kind_cn}】检测到卡组列表选牌界面...")
+            if is_copy_card:
+                targets_cp = self._ocr_targets(raw_img, state)
+                hero_pts = self.parse_hero_pt_caps(targets_cp, row_bounds=[(0.15, 0.50), (0.50, 0.88)], x_min=0.05, x_max=0.32)
+                top_pt = hero_pts.get(1)
+                bot_pt = hero_pts.get(2)
+                top_capped = (top_pt is not None and top_pt[0] >= top_pt[1])
+                bot_capped = (bot_pt is not None and bot_pt[0] >= bot_pt[1])
+                if stuck_cnt >= 4:
+                    logger.warning(f"【复制卡牌】多轮尝试未推进 (stuck={stuck_cnt}) -> 按 F1 跳过！")
+                    self.ctx.input.send_key(0x70, delay_after=1.2, label="【复制卡牌】卡住跳过(F1)")
+                    return True
+                # FSM 硬掩码筛选合法队员，再交由 AlphaChaos RL 在合法解中选择最优队员或跳过
+                legal_rows = [r for r, capped in ((0, top_capped), (1, bot_capped)) if not capped]
+                if not legal_rows:
+                    logger.info(f"【复制卡牌】当前两行均满记忆 ({top_pt}, {bot_pt}) -> 下滑查找第 3 位队员...")
+                    self.ctx.input.drag_rel(0.500, 0.740, 0.500, 0.260, delay_after=0.7, label="【复制卡牌】下滑切换队员")
+                    return True
+                econ = getattr(self, "econ", None)
+                rl_choice = None
+                try:
+                    from ..rl.macro_advisor import RL_MACRO_ADVISOR
+                    pts_list = list(econ.hero_pts) if econ is not None else [top_pt[0] if top_pt else 0, bot_pt[0] if bot_pt else 0, 0]
+                    adv = RL_MACRO_ADVISOR.advise_card_hero(
+                        op_type="copy",
+                        legal_heroes=legal_rows,
+                        hero_pts=pts_list,
+                        pt_cap=(econ.pt_cap if econ is not None else 140),
+                        progress_ratio=(econ.progress_ratio if econ is not None else 0.5),
+                        cards_removed=(econ.cards_removed if econ is not None else 0),
+                        cards_copied=(econ.cards_copied if econ is not None else 0),
+                    )
+                    if adv is not None:
+                        rl_choice = adv[0]
+                        logger.info(f"【复制卡牌 -> 状态机+RL决策】合法行={legal_rows} | {adv[2]}")
+                except Exception:
+                    pass
+                if rl_choice is None and stuck_cnt == 0 and len(legal_rows) == 0:
+                    self.ctx.input.send_key(0x70, delay_after=1.2, label="【复制卡牌】RL跳过(F1)")
+                    return True
+                pick_row = rl_choice if (rl_choice in legal_rows) else legal_rows[stuck_cnt % len(legal_rows)]
+                pick_y = 0.715 if pick_row == 1 else 0.340
+                if econ is not None:
+                    econ.cards_copied += 1
+                LIVE_RUN_STATE.record_card_copy(pick_row, f"row{pick_row + 1}")
+                self.ctx.input.click_rel(0.355, pick_y, delay_after=0.4, label=f"【复制卡牌】第{pick_row + 1}行卡牌")
+                self.ctx.input.send_key(32, delay_after=0.4, label="【复制卡牌】SPACE选择")
+                self.ctx.input.tap_action("confirm", delay_after=1.2, label="【复制卡牌】确认(ENTER)")
+                return True
             click_x = 0.355
             card_ys = [0.340, 0.715]
 
@@ -989,6 +1195,7 @@ class NodeDecisionEngine:
             self.ctx.input.tap_card(idx + 1, delay_after=0.25, label=f"【选牌】按键{idx + 1}")
             self.ctx.input.click_area_rel(rx1, y1, rx2, y2, delay_after=0.25, label=f"【选牌】第{idx + 1}张卡牌")
             self.ctx.input.tap_action("confirm", delay_after=0.6, label="【选牌】确认(ENTER)")
+            LIVE_RUN_STATE.record_epiphany(is_god=False, card_name=f"choice{idx + 1}")
             return True
 
         # 普通卡牌奖励选择（卡牌奖励界面，右下角有【確認】按钮）：
@@ -1325,6 +1532,17 @@ class NodeDecisionEngine:
         if self.check_and_click_close_x(raw_img):
             return True
 
+        # 0.5 特殊二选一 BOSS 抉择界面（「請選擇在記憶的盡頭遭遇的BOSS。」）
+        # 左右两张立绘卡位于 rx≈0.360 / 0.640, ry≈0.450，正中央(0.50, 0.45)是空白缝隙！必须点选其中一张再按 ENTER 確認。
+        text_corpus_boss = " ".join(state.raw_texts) if state is not None else ""
+        if any(w in text_corpus_boss for w in ("記憶的盡頭", "记忆的尽头", "遭遇的BOSS", "遭遇的boss", "審判的使者", "瓦爾特勞特")):
+            pick_x = 0.640 if (stuck % 2 == 1) else 0.360
+            logger.info(f"【终局BOSS抉择】检测到「請選擇在記憶的盡頭遭遇的BOSS」-> 点击选中 {'右侧' if stuck % 2 == 1 else '左侧'} BOSS ({pick_x:.3f}, 0.450) 并按 ENTER 確認...")
+            self.ctx.input.click_rel(pick_x, 0.450, delay_after=0.4, label="【BOSS抉择】选中目标BOSS")
+            if not self.ctx.input.tap_action("confirm", delay_after=1.0, label="【BOSS抉择】確認(ENTER)"):
+                self.ctx.input.click_rel(0.890, 0.885, delay_after=1.0, label="【BOSS抉择】点击確認")
+            return True
+
         # 1. 优先检查：底部「事件框 / 选项框」！
         # 主人规则与真机证据：事件界面往往有多个选项卡片（如「詢問...」「獲得獎勵...」），
         # 选项描述里可能包含"裝備"、"靈光一閃"、"重鑄"等奖励名词。
@@ -1400,10 +1618,59 @@ class NodeDecisionEngine:
             )
         )
         if is_remove_card:
-            logger.info("【局内事件 -> 卡牌移除】检测到移除卡牌界面 -> 点击选中第 1 张基础卡牌 (0.35, 0.30)...")
-            self.ctx.input.click_area_rel(0.30, 0.22, 0.40, 0.38, delay_after=0.5, label="【删牌】选中第1张卡牌")
-            time.sleep(0.3)
+            self._event_scene_same(raw_img)
+            rm_stuck = getattr(self, "_evt_stuck", 0)
+            targets_rm = self._ocr_targets(raw_img, state)
+            hero_pts = self.parse_hero_pt_caps(targets_rm, row_bounds=[(0.15, 0.50), (0.50, 0.88)], x_min=0.05, x_max=0.32)
+            top_pt = hero_pts.get(1)
+            bot_pt = hero_pts.get(2)
+            top_capped = (top_pt is not None and top_pt[0] >= top_pt[1])
+            bot_capped = (bot_pt is not None and bot_pt[0] >= bot_pt[1])
+
+            if rm_stuck >= 5:
+                logger.warning(f"【卡牌移除】多轮选牌与下滑均未推进 (stuck={rm_stuck}) -> 按 F1 跳过防止卡死！")
+                self.ctx.input.send_key(0x70, delay_after=1.2, label="【删牌】卡住跳过(F1)")
+                return True
+
+            # 每 2 轮无法移除就向下滑动列表，露显第 2 / 3 名队员的卡组
+            if rm_stuck in (2, 4) or (top_capped and bot_capped):
+                logger.info(f"【卡牌移除】当前可见队员不可删/已满记忆 (top={top_pt}, bot={bot_pt}, stuck={rm_stuck}) -> 向下滑动查看其他队员卡组...")
+                self.ctx.input.drag_rel(0.500, 0.740, 0.500, 0.260, delay_after=0.7, label="【删牌】下滑切换队员")
+                return True
+
+            # FSM 硬掩码过滤合法未满记忆行，交由 AlphaChaos RL 优化决定选哪位队员删牌（支持下滑露显第3位队员）
+            legal_rows = [r for r, capped in ((0, top_capped), (1, bot_capped)) if not capped]
+            if not legal_rows:
+                legal_rows = [0, 1]
+            rl_row = None
+            econ = getattr(self, "econ", None)
+            try:
+                from ..rl.macro_advisor import RL_MACRO_ADVISOR
+                pts_list = list(econ.hero_pts) if econ is not None else [top_pt[0] if top_pt else 0, bot_pt[0] if bot_pt else 0, 0]
+                adv = RL_MACRO_ADVISOR.advise_card_hero(
+                    op_type="remove",
+                    legal_heroes=legal_rows,
+                    hero_pts=pts_list,
+                    pt_cap=(econ.pt_cap if econ is not None else 140),
+                    progress_ratio=(econ.progress_ratio if econ is not None else 0.5),
+                    cards_removed=(econ.cards_removed if econ is not None else 0),
+                    cards_copied=(econ.cards_copied if econ is not None else 0),
+                )
+                if adv is not None:
+                    rl_row = adv[0]
+                    logger.info(f"【卡牌移除 -> 状态机+RL决策】合法行={legal_rows} | {adv[2]}")
+            except Exception:
+                pass
+            chosen_row = rl_row if (rl_row in legal_rows and rm_stuck == 0) else legal_rows[rm_stuck % len(legal_rows)]
+            pick_row_y = 0.700 if chosen_row == 1 else 0.310
+            pick_col_x = 0.520 if rm_stuck >= 3 else 0.355
+            logger.info(
+                f"【局内事件 -> 卡牌移除】选中候选卡牌 (坐标: {pick_col_x:.3f}, {pick_row_y:.3f}, top={top_pt}, bot={bot_pt}, stuck={rm_stuck})..."
+            )
+            self.ctx.input.click_rel(pick_col_x, pick_row_y, delay_after=0.4, label="【删牌】选中候选卡牌")
+            self.ctx.input.send_key(32, delay_after=0.3, label="【删牌】SPACE选择")
             logger.info("【卡牌移除】按 ENTER 确认移除该卡牌（官方：ENTER 移除）...")
+            LIVE_RUN_STATE.record_card_remove(chosen_row, f"row{chosen_row + 1}")
             if not self.ctx.input.tap_action("confirm", delay_after=1.0, label="【删牌】ENTER确认移除"):
                 self.ctx.input.click_area_rel(0.84, 0.88, 0.96, 0.94, delay_after=1.0, label="【删牌】点击移除按钮")
             return True
@@ -1511,6 +1778,7 @@ class NodeDecisionEngine:
         if self._shop_visit_ticks == 0:
             self.econ.shops_visited += 1
             self._save_camp_shop_snap(raw_img, "shop")
+            LIVE_RUN_STATE.sync_vitals(shops_visited=self.econ.shops_visited)
         self._shop_visit_ticks += 1
         if self._shop_visit_ticks > 3:
             logger.info("【德朗商店】本轮商店处理完毕，按 ESC 返回营地...")
@@ -1526,15 +1794,17 @@ class NodeDecisionEngine:
         auto_buy = bool(path_cfg.get("shop_auto_buy", True))
         auto_del = bool(path_cfg.get("shop_auto_delete_card", True))
 
-        # 读取当前金币（顶部右侧 rx 0.63~0.75, ry 0.06~0.14）
+        # 读取当前金币（顶部右侧 rx 0.63~0.76, ry 0.02~0.12，兼容 16:9 裁剪后位置）
         cur_gold: Optional[int] = None
         for t in targets:
             rx, ry = getattr(t, "center_rel", (0.0, 0.0))
-            if 0.63 <= rx <= 0.76 and 0.06 <= ry <= 0.14:
+            if 0.63 <= rx <= 0.76 and 0.02 <= ry <= 0.12:
                 digits = re.sub(r"[^0-9]", "", getattr(t, "text", "") or "")
                 if digits:
                     cur_gold = int(digits)
                     break
+        if cur_gold is not None:
+            LIVE_RUN_STATE.sync_vitals(gold=cur_gold)
 
         # 2. 优先级 1：商店内【靈光一閃】服务 -> 边际效用最高 (120)，有就先点！
         epi_btn = next(
@@ -1567,26 +1837,39 @@ class NodeDecisionEngine:
                 else:
                     self._shop_deleted_card = True
                     self.econ.cards_removed += 1
+                    LIVE_RUN_STATE.record_card_remove(0, "shop_remove")
                     logger.info(
-                        f"【德朗商店】发现【{del_btn.text}】(金币={cur_gold}, 本局第 {self.econ.cards_removed} 次删牌) -> 优先移除基础废卡..."
+                        f"【德朗商店】发现【{del_btn.text}】(金币={cur_gold}, 本局第 {self.econ.cards_removed} 次删牌) | {LIVE_RUN_STATE.summary_str()} -> 优先移除基础废卡..."
                     )
                     self.ctx.input.click_target(del_btn, delay_after=1.4, label="【商店】进入移除卡牌")
                     return True
 
-        # 4. 优先级 3：动态边际效用购装决策（根据当前金币、进度比例、剩余预计商店数与删牌保留金动态决策）
+        # 4. 优先级 3：动态边际效用购装决策（严设商店买卡门禁：仅允许买装备，整列带卡牌特征一律硬拒！）
         if auto_buy:
             from .economy_planner import evaluate_shop_purchase
             bp = resolve_build_preferences(self.config)
             eq_weights = bp.get("equipment_keywords", {}) if bp.get("enabled", True) else {}
-            best_cand = None  # (utility, target, price, txt, reason)
+            allow_shop_cards = bool(path_cfg.get("shop_allow_buy_cards", False))
+            card_markers = (
+                "技能", "攻擊", "攻擎", "強化", "强化", "卡牌", "卡片", "記憶", "偽裝", "中立", "基本", "消滅", "保留",
+                "費用", "费用", "傷害", "伤害", "抽牌", "抽取", "脆弱", "護盾", "治癒", "凝聚",
+            )
+            best_cand = None  # (utility, target, price, txt, reason, eq_hits)
             for t in targets:
                 txt = getattr(t, "text", "") or ""
                 if t.center_rel[1] < 0.50 or t.center_rel[1] > 0.74:
                     continue
-                if any(card_w in txt for card_w in ("技能", "攻擊", "攻擎", "強化", "强化", "卡牌", "卡片", "記憶", "偽裝")):
+                # 货架整列门禁：汇总同一纵列 (dx <= 0.11) 全部 OCR 文字，只要该商品槽位出现卡牌词条，直接硬拒！
+                col_text = " ".join(
+                    (getattr(ot, "text", "") or "")
+                    for ot in targets
+                    if abs(ot.center_rel[0] - t.center_rel[0]) <= 0.11 and 0.18 <= ot.center_rel[1] <= 0.76
+                )
+                if (not allow_shop_cards) and any(card_w in col_text for card_w in card_markers):
                     continue
                 eq_score, eq_hits = TargetManager.score_text_keywords(txt, eq_weights)
-                if eq_score <= 0:
+                # 门禁：必须命中真正毕业/高分装备词条 (>=45)，拒绝被普通通用描述词误触
+                if eq_score < 45:
                     continue
                 slot_price = 200
                 for pt in targets:
@@ -1692,10 +1975,13 @@ class NodeDecisionEngine:
             self.ctx.input.tap_action("cancel", delay_after=1.0, label="【营地】取消訓練(ESC)")
             return True
 
-        # 0. Inside 德朗商店 (no camp "休息" / "安全區域" prompts, has shop purchase/remove UI)
+        # 0. Inside 德朗商店 (no camp "休息" / "安全區域" prompts, has shop shelf/service UI)
         is_camp_hub = any(w in text_corpus for w in ("休息", "体息", "安全區域", "安全区", "使用商店並不會消耗次數", "使用商店并不会消耗次数", "冥想", "訓練", "訓鍊"))
         is_inside_shop = (not is_camp_hub) and any(
-            w in text_corpus for w in ("德朗商店", "購買", "购买", "移除卡牌", "卡牌移除", "卡片移除", "商品")
+            w in text_corpus for w in (
+                "德朗商店", "購買", "购买", "移除卡牌", "卡牌移除", "卡片移除", "商品",
+                "剩餘次", "剩余次", "已購買過", "已购买过", "售罄", "售馨", "特價", "特价", "3/3", "2/3", "1/3"
+            )
         )
         if is_inside_shop:
             return self.handle_shop(state, raw_img=raw_img)
