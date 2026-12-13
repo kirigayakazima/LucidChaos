@@ -59,14 +59,16 @@ DEFAULT_MODEL_PATH = next(
         d / name
         for d in (_DATA_DIR, _WEIGHTS_DIR)
         for name in (
-            "rl_macro_v5.npz", "rl_macro_v5.pt",
+            # A/B 实测(400局/档): v4=76.0% > v3=75.5% > v2=73.2% > v5=39.2% > 启发式=17.8%
+            # v5 的 meta(saved_eval_win=92.8) 与实测严重不符, 疑为训练中断坏档, 降优先级
             "rl_macro_v4.npz", "rl_macro_v4.pt",
+            "rl_macro_v5.npz", "rl_macro_v5.pt",
             "rl_macro_v3.npz", "rl_macro_v3.pt",
             "rl_macro_v2.pt", "rl_macro_v1.pt",
         )
         if (d / name).exists()
     ),
-    _WEIGHTS_DIR / "rl_macro_v5.npz",
+    _WEIGHTS_DIR / "rl_macro_v4.pt",
 )
 
 
