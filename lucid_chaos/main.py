@@ -17,6 +17,28 @@ from pathlib import Path
 from lucid_chaos.core.log_rotator import RunCappedFileHandler
 from lucid_chaos.fsm.orchestrator import ChaosOrchestrator
 
+def ensure_admin():
+    """Self-elevate to Administrator so Win32 PostMessage is not blocked by UIPI.
+
+    游戏以管理员权限运行时，非管理员进程的鼠标/键盘 PostMessage 会被系统拒绝
+    (WinError 5)。GUI 入口 run_gui.py 已有同样逻辑；无头模式此前缺失，导致
+    后台输入全部失败、脚本空转卡死。
+    """
+    try:
+        if os.environ.get("NO_ELEVATE"):
+            return
+        if not bool(ctypes.windll.shell32.IsUserAnAdmin()):
+            script = str(Path(__file__).resolve())
+            params = f'"{script}"'
+            work_dir = str(Path(__file__).resolve().parent.parent)
+            ret = ctypes.windll.shell32.ShellExecuteW(
+                None, "runas", sys.executable, params, work_dir, 1
+            )
+            if ret > 32:
+                sys.exit(0)
+    except Exception:
+        pass
+
 def disable_quick_edit():
     """Disable Windows CMD QuickEdit mode to prevent mouse clicks from freezing the process."""
     try:
@@ -68,6 +90,7 @@ def load_config() -> dict:
     return {}
 
 def main():
+    ensure_admin()
     disable_quick_edit()
     config = load_config()          # 先读配置：日志滚动上限也在里面
     setup_logging(config)

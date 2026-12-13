@@ -310,13 +310,14 @@ class NodeDecisionEngine:
         # 最优前置门禁：商店购买预览页（購買卡牌 / 購買裝備 / 取消 + 購買）
         # 必须在卡牌奖励分配之前拦截！否则商店買卡预览中的「跳過/欲領取」坐标 (0.700, 0.930) 正好踩中橙色【購買】按钮！
         # -------------------------------------------------------------
+        # OCR 变体（2026-12-13 取证）：「購買卡牌」被读成「購貿卡牌」，精确子串会漏判门禁
         is_shop_buy_preview = any(
-            k in text_corpus for k in ("購買卡牌", "购买卡牌", "購卡牌", "购卡牌", "購買裝備", "购买装备", "購買", "购买", "購置")
+            k in text_corpus for k in ("購買卡牌", "购买卡牌", "購卡牌", "购卡牌", "購貿卡牌", "貿卡牌", "購買裝備", "购买装备", "購買", "购买", "購置")
         ) or ("取消" in text_corpus and not any(k in text_corpus for k in ("提煉", "提炼", "提烦")))
         if is_shop_buy_preview:
             path_cfg_prev = (self.config or {}).get("path_planning", {}) or {}
             allow_shop_cards = bool(path_cfg_prev.get("shop_allow_buy_cards", False))
-            is_explicit_buy_card = any(k in text_corpus for k in ("購買卡牌", "购买卡牌", "購卡牌", "购卡牌"))
+            is_explicit_buy_card = any(k in text_corpus for k in ("購買卡牌", "购买卡牌", "購卡牌", "购卡牌", "購貿卡牌", "貿卡牌", "購買裝備", "购买装备"))
             has_equip_stat = any(
                 k in text_corpus for k in ("長按穿戴中", "长按穿戴中")
             ) or bool(re.search(
@@ -475,34 +476,45 @@ class NodeDecisionEngine:
 
         # -------------------------------------------------------------
         # 分支 2：二选一装备挑选界面（提示「請選擇裝備。」/ 画面中间上下两件装备）
-        # 特征：文本出现「請選擇裝備」/「選擇裝備」/「请摆装備」，且无战斗员/装备槽特征（无「0/120pt」）
+        # 特征：出现「請選擇裝備」或其OCR错字，或底栏含「返回」+「提煉/獨特卡牌平均」，且无右侧3名战斗员分配UI
         # -------------------------------------------------------------
-        is_equip_pick = any(k in text_corpus for k in ["請選擇裝備", "请选择装备", "選擇裝備", "选择装备", "请摆装備", "請擺裝備"]) \
-                        and not any(k in text_corpus for k in ["0/120pt", "120pt", "長按穿戴中", "长按穿戴中", "請選擇戰鬥員", "选择战斗员"])
+        has_hero_assign_ui = any(
+            k in text_corpus for k in ("0/120pt", "120pt", "長按穿戴中", "长按穿戴中", "請選擇戰鬥員", "请选择战斗员", "選擇戰鬥員", "选择战斗员", "等級", "等级")
+        ) or bool(re.search(r"\d+\s*/\s*\d+\s*pt", text_corpus, re.IGNORECASE))
+        has_refine_hint = any(k in text_corpus for k in ("提煉", "提炼", "提烦", "提練", "獨特卡牌平均", "独特卡牌平均"))
+        is_equip_pick = (
+            any(k in text_corpus for k in ("請選擇裝備", "请选择装备", "選擇裝備", "选择装备", "请摆装備", "請擺裝備", "请撑装備", "請撐裝備"))
+            or ("返回" in text_corpus and has_refine_hint)
+        ) and not has_hero_assign_ui
 
         if is_equip_pick:
             bp = resolve_build_preferences(self.config)
             eq_weights = bp.get("equipment_keywords", {}) if bp.get("enabled", True) else {}
-            eq_cols = [(0.15, 0.50), (0.50, 0.85)]
-            best_eq_idx, best_eq_score, best_eq_hits = TargetManager.pick_best_column(
-                getattr(state, "targets", None) if state is not None else [],
-                eq_cols,
-                eq_weights,
-                y_range=(0.18, 0.80),
-            )
-            if best_eq_idx == 1 and best_eq_score > 0:
+            targets_pick = self._ocr_targets(raw_img, state)
+            row_texts = ["", ""]
+            for t in targets_pick:
+                txt = getattr(t, "text", "") or ""
+                rx, ry = getattr(t, "center_rel", (1.0, 1.0))
+                if rx <= 0.68:
+                    if 0.18 <= ry <= 0.51:
+                        row_texts[0] += " " + txt
+                    elif 0.52 <= ry <= 0.85:
+                        row_texts[1] += " " + txt
+            s0, h0 = TargetManager.score_text_keywords(row_texts[0], eq_weights)
+            s1, h1 = TargetManager.score_text_keywords(row_texts[1], eq_weights)
+            if s1 > s0 and s1 > 0:
                 logger.info(
-                    f"【获得装备 -> 智能优选】第 2 件装备命中配装词条 {best_eq_hits} (得分={best_eq_score}) -> 选中第 2 件装备..."
+                    f"【获得装备 -> 智能优选】第 2 件装备命中配装词条 {h1} (得分={s1}>{s0}) -> 选中第 2 件装备..."
                 )
-                self.ctx.input.click_area_rel(0.55, 0.25, 0.78, 0.45, delay_after=0.4, label="【装备挑选】优选第2件装备")
+                self.ctx.input.click_area_rel(0.35, 0.60, 0.58, 0.78, delay_after=0.4, label="【装备挑选】优选第2件装备")
             else:
-                if best_eq_idx == 0 and best_eq_score > 0:
+                if s0 > 0:
                     logger.info(
-                        f"【获得装备 -> 智能优选】第 1 件装备命中配装词条 {best_eq_hits} (得分={best_eq_score}) -> 选中第 1 件装备..."
+                        f"【获得装备 -> 智能优选】第 1 件装备命中配装词条 {h0} (得分={s0}>={s1}) -> 选中第 1 件装备..."
                     )
                 else:
                     logger.info("【获得装备 -> 装备挑选】检测到二选一装备界面（請選擇裝備），点击选中第 1 件装备 (坐标: 0.460, 0.350)...")
-                self.ctx.input.click_area_rel(0.35, 0.25, 0.58, 0.45, delay_after=0.4, label="【装备挑选】选中第1件装备")
+                self.ctx.input.click_area_rel(0.35, 0.26, 0.58, 0.44, delay_after=0.4, label="【装备挑选】选中第1件装备")
             time.sleep(0.3)
             logger.info("【获得装备 -> 确认挑选】按 ENTER 确认挑选，进入战斗员分配界面...")
             if not self.ctx.input.tap_action("confirm", delay_after=1.2, label="【装备挑选】ENTER确认"):
@@ -695,6 +707,19 @@ class NodeDecisionEngine:
             logger.info("【获得装备 -> 动画防抢跑】右侧战斗员列表尚未弹出 -> 静默等待 0.5s，不盲点 1 号位...")
             time.sleep(0.5)
             return True
+
+        # 跟踪装备分配同一幕停留轮数（此前未调用 _event_scene_same 导致神话限制/满上限时死循环无法触发轮换与提炼脱困）
+        self._event_scene_same(raw_img)
+        eq_stuck = getattr(self, "_evt_stuck", 0)
+        refine_crop = raw_img[int(0.88 * h):int(0.95 * h), int(0.58 * w):int(0.77 * w)]
+        refine_hsv = cv2.cvtColor(refine_crop, cv2.COLOR_BGR2HSV) if refine_crop.size > 0 else None
+        has_refine_btn = any(k in text_corpus for k in ("提煉", "提炼", "提烦", "提練")) or (
+            refine_hsv is not None
+            and np.count_nonzero(
+                cv2.inRange(refine_hsv, np.array([150, 80, 100]), np.array([180, 255, 255]))
+                | cv2.inRange(refine_hsv, np.array([0, 80, 100]), np.array([15, 255, 255]))
+            ) >= 5000
+        )
         # 三名战斗员与三个装备槽的坐标定义（含外框用于发光检测，内框用于空/满亮度检测）：
         # 槽位1=武器 (rx: 0.74~0.785), 槽位2=防具 (rx: 0.81~0.855), 槽位3=饰品 (rx: 0.88~0.925)
         # 战斗员行：行1=(0.26~0.36), 行2=(0.47~0.57), 行3=(0.68~0.78)
@@ -769,13 +794,18 @@ class NodeDecisionEngine:
         if capped_heroes:
             logger.info(f"【获得装备 -> 记忆上限过滤】角色 {sorted(capped_heroes)} 已达记忆上限 ({ {h: hero_pts[h] for h in sorted(capped_heroes)} })，优先避开...")
 
-        # 若卡住 >= 2 轮（例如记忆上限导致確認灰置无法穿戴），立即点【提煉 (+60g)】或【返回/ESC】脱困！
-        if getattr(self, "_evt_stuck", 0) >= 2:
-            if any(k in text_corpus for k in ("提煉", "提炼")):
-                logger.warning("【获得装备 -> 记忆上限脱困】连续确认无效 -> 点击底部【提煉】转化为金币！")
-                self.ctx.input.click_rel(0.630, 0.890, delay_after=1.2, label="【装备】提炼脱困")
+        # 若轮换尝试后仍卡住 >= 3 轮（例如「每位戰鬥員只能穿戴1個神話級別裝備」或记忆上限导致全員確認灰置），立即点【提煉】或【取消】脱困！
+        if eq_stuck >= 3:
+            if is_shop_buy_preview:
+                logger.warning(f"【商店装备 -> 购买未推进脱困】连续确认无效 (stuck={eq_stuck}) -> 点击【取消】+ ESC 退出...")
+                self.ctx.input.click_rel(0.360, 0.925, delay_after=0.8, label="【商店装备】取消退出")
+                self.ctx.input.tap_action("cancel", delay_after=0.8, label="【商店装备】ESC退出")
                 return True
-            logger.warning("【获得装备 -> 记忆上限脱困】连续确认无效 -> 按 ESC 返回！")
+            if has_refine_btn:
+                logger.warning(f"【获得装备 -> 无法穿戴脱困】连续确认无效 (stuck={eq_stuck}) -> 点击底部红色【提煉】转化为金币！")
+                self.ctx.input.click_rel(0.675, 0.915, delay_after=1.2, label="【装备】提炼脱困")
+                return True
+            logger.warning(f"【获得装备 -> 无法穿戴脱困】连续确认无效 (stuck={eq_stuck}) -> 按 ESC 返回！")
             self.ctx.input.tap_action("cancel", delay_after=1.0, label="【装备】ESC返回")
             return True
 
@@ -868,6 +898,15 @@ class NodeDecisionEngine:
         except Exception:  # noqa: BLE001
             pass
 
+        # 卡住 1~2 轮时轮换其余战斗员（例如「每位戰鬥員只能穿戴1個神話級別裝備」导致目标角色不可穿戴）
+        if 1 <= eq_stuck <= 2:
+            alt_heroes = [hid for hid in (1, 2, 3) if hid != chosen_hero]
+            prev_hero = chosen_hero
+            chosen_hero = alt_heroes[(eq_stuck - 1) % len(alt_heroes)]
+            logger.warning(
+                f"【获得装备 -> 轮换试穿】第 {prev_hero} 号位未推进 (stuck={eq_stuck}，可能受神话限制/记忆上限) -> 改试第 {chosen_hero} 号位..."
+            )
+
         # 4. 点击选择目标战斗员
         target_ry = hero_click_ys[chosen_hero - 1]
         logger.info(f"【获得装备】点击选中战斗员 {chosen_hero} (坐标: 0.700, {target_ry:.3f})...")
@@ -883,7 +922,9 @@ class NodeDecisionEngine:
             rec_match=(rec_hero == chosen_hero),
         )
         logger.info(f"【获得装备】已选择目标战斗员，按 ENTER 完成装备分配 | 【状态机更新】{LIVE_RUN_STATE.summary_str()}")
-        if not self.ctx.input.tap_action("confirm", delay_after=1.2, label="【装备】ENTER确认分配"):
+        if is_shop_buy_preview:
+            self.ctx.input.click_area_rel(0.55, 0.90, 0.73, 0.95, delay_after=1.5, label="【商店装备】点击購買")
+        elif eq_stuck >= 2 or not self.ctx.input.tap_action("confirm", delay_after=1.2, label="【装备】ENTER确认分配"):
             self.ctx.input.click_area_rel(0.84, 0.88, 0.95, 0.95, delay_after=1.5, label="【装备】确认分配")
         return True
 
@@ -1036,12 +1077,18 @@ class NodeDecisionEngine:
         is_deck_grid_pick = any(
             k in text_corpus_ep
             for k in (
-                "欲複製的卡牌", "欲复制的卡牌", "欲複製", "欲复制",
+                "欲複製的卡牌", "欲复制的卡牌", "欲複製", "欲复制", "欲復製的卡牌", "欲復製",
                 "欲觸發靈光一閃", "欲触发灵光一闪", "觸發靈光一閃", "触发灵光一闪", "欲發靈光", "欲发灵光",
                 "選擇您的命運", "选择您的命运", "您的命運", "您的命运", "欲適用的命運",
                 "卡牌獎勵", "卡牌奖励", "欲獲得的卡牌", "欲获得的卡牌",
             )
         )
+
+        if getattr(self, "_memory_cap_skip_until", 0.0) > time.time() and is_deck_grid_pick:
+            logger.warning("【记忆上限 -> 安全跳过】刚触发记忆上限弹窗，按 F1 跳过本次复制/选牌，避免超越上限反复弹窗...")
+            if not self.ctx.input.send_key(KEYS["F1"], delay_after=1.2, label="【记忆上限】跳过选牌(F1)"):
+                self.ctx.input.click_rel(0.880, 0.920, delay_after=1.2, label="【记忆上限】点击跳過")
+            return True
 
         # -------------------------------------------------------------
         # 1. 优先检查是否存在「神闪」（金色包边专属卡牌，仅限灵光一闪 3选1）！
@@ -1105,17 +1152,29 @@ class NodeDecisionEngine:
                     logger.info("【卡牌奖励3选1 -> 中立卡跳过】检测到 3 选 1 中立卡奖励界面 -> 直接按 F1 跳过，避免污染卡组！")
                     self.ctx.input.send_key(0x70, delay_after=1.0, label="【中立卡3选1】跳过(F1)")
                     return True
-                try:
-                    from ..rl.macro_advisor import RL_MACRO_ADVISOR
-                    adv = RL_MACRO_ADVISOR.advise_card_3choose(cards_vec, can_skip=False, progress_ratio=self.econ.progress_ratio)
-                    if adv is not None and adv[0] is not None and max(col_scores) > 0:
-                        idx = adv[0]
-                        logger.info(f"【灵光一闪 -> PPO+毕业词条】{adv[2]} (列分={col_scores})")
-                except Exception:
-                    pass
-                if max(col_scores) > 0 and idx == 0 and col_scores[0] < max(col_scores):
-                    idx = int(np.argmax(col_scores))
-                    logger.info(f"【灵光一闪 -> 智能配卡】第 {idx + 1} 张卡命中最高毕业词条分 ({col_scores[idx]}) -> 优先选定！")
+                best_score_idx = int(np.argmax(col_scores))
+                sorted_scores = sorted(col_scores, reverse=True)
+                score_lead = sorted_scores[0] - (sorted_scores[1] if len(sorted_scores) > 1 else 0)
+                if max(col_scores) > 0 and score_lead >= 15:
+                    idx = best_score_idx
+                    logger.info(
+                        f"【灵光一闪 -> 毕业词条锁定】第 {idx + 1} 张卡大幅领先 (分={col_scores}, 领跑={score_lead}) -> 禁止PPO覆盖，直接选定！"
+                    )
+                else:
+                    try:
+                        from ..rl.macro_advisor import RL_MACRO_ADVISOR
+                        adv = RL_MACRO_ADVISOR.advise_card_3choose(cards_vec, can_skip=False, progress_ratio=self.econ.progress_ratio)
+                        if adv is not None and adv[0] is not None and max(col_scores) > 0:
+                            if col_scores[adv[0]] >= max(col_scores) - 15:
+                                idx = adv[0]
+                                logger.info(f"【灵光一闪 -> PPO+毕业词条】{adv[2]} (列分={col_scores})")
+                            else:
+                                logger.info(f"【灵光一闪 -> 拦截PPO偏置】{adv[2]} 被高分毕业词条拦截 (列分={col_scores})")
+                    except Exception:
+                        pass
+                    if max(col_scores) > 0 and col_scores[idx] < max(col_scores):
+                        idx = best_score_idx
+                        logger.info(f"【灵光一闪 -> 智能配卡】第 {idx + 1} 张卡命中最高毕业词条分 ({col_scores[idx]}) -> 优先选定！")
         rx1, rx2 = self._CARD_COLUMNS[idx]
 
         if idx > 0:
@@ -1275,6 +1334,17 @@ class NodeDecisionEngine:
             self.ctx.input.click_area_rel(c1, c2, c3, c4, delay_after=0.8, label="【选牌】确认选择")
         return True
 
+    def _is_epiphany_confirm_orange(self, raw_img: Optional[np.ndarray]) -> bool:
+        """检查右下角 [ENTER 確認] 按钮是否已亮橙（说明已选中战斗员，切勿再按1/2/3或点卡面反选）。"""
+        if raw_img is None or raw_img.size == 0:
+            return False
+        h, w = raw_img.shape[:2]
+        roi = raw_img[int(0.88 * h):int(0.96 * h), int(0.82 * w):int(0.97 * w)]
+        if roi.size == 0:
+            return False
+        mean_bgr = roi.mean(axis=(0, 1))
+        return float(mean_bgr[2] - mean_bgr[0]) >= 50.0 and float(mean_bgr[2]) >= 160.0
+
     def handle_epiphany_hero_selection(self, state: GameState, raw_img: Optional[np.ndarray] = None) -> bool:
         """
         Handle Epiphany Combatant Selection (選擇欲獲得【靈光一閃】的戰鬥員):
@@ -1282,6 +1352,8 @@ class NodeDecisionEngine:
         - 默认优先选 1 号位战斗员；
         - 若某位战斗员没有可灵光一闪的卡牌或达到上限，无法被选中，确认按钮置灰/无法推进时，
           绝不能死死在 1 号位原地盲点！必须智能轮换：1 号位不行立即去 2 号位，依次类推到 3 号位！
+        - ⚠️ 2026/12/08 实机教训：按键 1/2/3 与鼠标点击卡面均会触发选中，且在已选中状态下再次点击同一卡面会**反选置灰**；
+          禁止“按键后紧跟补点卡面”，且若右下角確認已亮橙则直接确认、绝不重选。
         - 3 位战斗员卡牌水平分布：
           1 号位 (左): rx 0.245 (区域 0.18~0.31, 0.35~0.65), 快捷键 1
           2 号位 (中): rx 0.500 (区域 0.43~0.57, 0.35~0.65), 快捷键 2
@@ -1295,35 +1367,59 @@ class NodeDecisionEngine:
         self._event_scene_same(raw_img)
         stuck = getattr(self, "_evt_stuck", 0)
 
+        if self._is_epiphany_confirm_orange(raw_img):
+            logger.info(f"【灵光一闪选人】確認按钮已亮橙 (stuck={stuck})，直接确认避免反选...")
+            if stuck < 2 and self.ctx.input.tap_action("confirm", delay_after=1.2, label="【灵光一闪】确认战斗员(ENTER)"):
+                return True
+            self.ctx.input.click_area_rel(0.83, 0.88, 0.95, 0.96, delay_after=1.2, label="【灵光一闪】确认战斗员")
+            return True
+
         hero_coords = [
             (1, (0.18, 0.35, 0.31, 0.65), 0.245, 0.500),
             (2, (0.43, 0.35, 0.57, 0.65), 0.500, 0.500),
             (3, (0.68, 0.35, 0.82, 0.65), 0.755, 0.500),
         ]
 
-        # 战斗员轮换阶梯 (1号位 -> 2号位 -> 3号位，依次类推)
-        slot_idx = stuck % len(hero_coords)
-        slot_num, area, cx, cy = hero_coords[slot_idx]
+        # 动态优先级：优先给未成型米卡(如记忆<80pt)补灵光；已近/满140pt角色自动降权后置
+        hero_order = [1, 2, 3]
+        team_cfg = (self.config.get("build_preferences", {}) or {}).get("team", []) or []
+        mika_slot = next(
+            (i + 1 for i, name in enumerate(team_cfg[:3]) if "米卡" in str(name) or "mika" in str(name).lower()),
+            None,
+        )
+        raw_mem = list(getattr(getattr(self, "econ", None), "hero_memory", [0, 0, 0]) or [0, 0, 0])
+        mem = [int(raw_mem[i]) if i < len(raw_mem) else 0 for i in range(3)]
+        if mika_slot is not None and mem[mika_slot - 1] < 80:
+            hero_order = [mika_slot] + [s for s in hero_order if s != mika_slot]
+        hero_order = sorted(hero_order, key=lambda s: 1 if mem[s - 1] >= 120 else 0)
+
+        # 战斗员轮换阶梯
+        slot_num = hero_order[stuck % len(hero_order)]
+        _, area, cx, cy = hero_coords[slot_num - 1]
 
         if stuck > 0:
             logger.warning(
                 f"【灵光一闪选人】上一位战斗员未成功推进 (stuck={stuck}) -> "
-                f"智能轮换切换至第 {slot_num} 号位战斗员 (坐标: {cx:.3f}, {cy:.3f})..."
+                f"智能轮换切换至第 {slot_num} 号位战斗员 (顺序={hero_order}, 坐标: {cx:.3f}, {cy:.3f})..."
             )
         else:
+            prio_tag = "米卡回费优先" if (mika_slot == slot_num and mem[slot_num - 1] < 80) else "默认"
             logger.info(
-                f"【灵光一闪选人】默认选择第 {slot_num} 号位战斗员 (坐标: {cx:.3f}, {cy:.3f})..."
+                f"【灵光一闪选人】({prio_tag}) 选择第 {slot_num} 号位战斗员 (记忆={mem}, 坐标: {cx:.3f}, {cy:.3f})..."
             )
 
-        # 1. 优先发送官方编号快捷键 (键 1/2/3)，仅在卡住重试时补点卡片
-        self.ctx.input.tap_card(slot_num, times=1, delay_after=0.35, label=f"【灵光一闪】按键{slot_num}")
-        if stuck >= 1:
+        if stuck < 3:
+            # 1. 前三轮（依次试 1/2/3 号位）：纯键盘，禁止同一轮按键后再补点卡面导致反选置灰
+            self.ctx.input.tap_card(slot_num, times=1, delay_after=0.35, label=f"【灵光一闪】按键{slot_num}")
+            time.sleep(0.3)
+            logger.info(f"【灵光一闪选人】已选中第 {slot_num} 号位战斗员，按 ENTER 完成选择...")
+            if not self.ctx.input.tap_action("confirm", delay_after=1.2, label="【灵光一闪】确认战斗员(ENTER)"):
+                self.ctx.input.click_area_rel(0.83, 0.88, 0.95, 0.96, delay_after=1.2, label="【灵光一闪】确认战斗员")
+        else:
+            # 2. 三轮快捷键均未推进时：切换纯鼠标点选 + 点击右下確認，绝不混用按键与点击
             self.ctx.input.click_area_rel(area[0], area[1], area[2], area[3], delay_after=0.45, label=f"【灵光一闪】第{slot_num}槽位")
-        time.sleep(0.3)
-
-        # 2. 按 ENTER 完成选择（仅在快捷键投递失败时回退鼠标）
-        logger.info(f"【灵光一闪选人】已选中第 {slot_num} 号位战斗员，按 ENTER 完成选择...")
-        if not self.ctx.input.tap_action("confirm", delay_after=1.2, label="【灵光一闪】确认战斗员(ENTER)"):
+            time.sleep(0.3)
+            logger.info(f"【灵光一闪选人】已鼠标点选第 {slot_num} 号位战斗员，点击確認完成选择...")
             self.ctx.input.click_area_rel(0.83, 0.88, 0.95, 0.96, delay_after=1.2, label="【灵光一闪】确认战斗员")
         return True
 
@@ -1476,9 +1572,20 @@ class NodeDecisionEngine:
                 # 「結束搜查 / 觸發【結束搜查】事件」）。这类框的文字往往一个白名单词都不沾，
                 # 旧逻辑会把它判成「台词/旁白」丢掉 -> 永远不点 -> 卡死。
                 # 所以这里只按位置与形态兜底。
-                is_box_shape = (0.15 <= mean_rx <= 0.85 and 0.68 <= mean_ry <= 0.96
-                                and len(all_text) <= 60
-                                and not any(k in all_text for k in ["長按卡牌", "长按卡牌", "查看內容", "查看内容", "效果選擇", "效果选择"]))
+                is_combat_floating_noise = bool(
+                    re.fullmatch(
+                        r"(?:WEAK|BREAK|CRIT|MISS|BLOCK|IMMUNE|RESIST|[\d,.\+\-%/\s])+",
+                        all_text.strip(),
+                        re.IGNORECASE,
+                    )
+                )
+                is_box_shape = (
+                    not is_combat_floating_noise
+                    and 0.15 <= mean_rx <= 0.85
+                    and 0.68 <= mean_ry <= 0.96
+                    and len(all_text) <= 60
+                    and not any(k in all_text for k in ["長按卡牌", "长按卡牌", "查看內容", "查看内容", "效果選擇", "效果选择"])
+                )
                 if is_box_shape:
                     priority = 10
                     tag = "事件框"
@@ -1602,11 +1709,31 @@ class NodeDecisionEngine:
             return True
 
         # 0.5 特殊二选一 BOSS 抉择界面（「請選擇在記憶的盡頭遭遇的BOSS。」）
-        # 左右两张立绘卡位于 rx≈0.360 / 0.640, ry≈0.450，正中央(0.50, 0.45)是空白缝隙！必须点选其中一张再按 ENTER 確認。
+        # 左右两张立绘卡位于 rx≈0.360 / 0.640, ry≈0.450，正中央(0.50, 0.45)是空白缝隙！
+        # 110级自动策略：避开机制杀BOSS「瓦爾特勞特」（需连续交替出牌叠保护罩），优先选「審判的使者」等直伤可破韧BOSS！
         text_corpus_boss = " ".join(state.raw_texts) if state is not None else ""
-        if any(w in text_corpus_boss for w in ("記憶的盡頭", "记忆的尽头", "遭遇的BOSS", "遭遇的boss", "審判的使者", "瓦爾特勞特")):
-            pick_x = 0.640 if (stuck % 2 == 1) else 0.360
-            logger.info(f"【终局BOSS抉择】检测到「請選擇在記憶的盡頭遭遇的BOSS」-> 点击选中 {'右侧' if stuck % 2 == 1 else '左侧'} BOSS ({pick_x:.3f}, 0.450) 并按 ENTER 確認...")
+        if any(w in text_corpus_boss for w in ("記憶的盡頭", "记忆的尽头", "遭遇的BOSS", "遭遇的boss", "審判的使者", "瓦爾特勞特", "瓦爾特劳特", "判的使者")):
+            boss_tgts = getattr(state, "targets", None) or []
+            left_txt = " ".join(getattr(t, "text", "") or "" for t in boss_tgts if getattr(t, "center_rel", (0.5, 0.5))[0] < 0.50)
+            right_txt = " ".join(getattr(t, "text", "") or "" for t in boss_tgts if getattr(t, "center_rel", (0.5, 0.5))[0] >= 0.50)
+            avoid_kws = ("瓦爾特", "瓦尔特", "勞特", "劳特", "特劳", "特勞")
+            prefer_kws = ("審判", "审判", "判的使者", "使者")
+            left_avoid = any(k in left_txt for k in avoid_kws)
+            right_avoid = any(k in right_txt for k in avoid_kws)
+            left_pref = any(k in left_txt for k in prefer_kws)
+            right_pref = any(k in right_txt for k in prefer_kws)
+            if (left_avoid and not right_avoid) or (right_pref and not left_pref):
+                base_right = True
+                boss_reason = "避开「瓦爾特勞特」优先右侧"
+            elif (right_avoid and not left_avoid) or (left_pref and not right_pref):
+                base_right = False
+                boss_reason = "避开「瓦爾特勞特」优先左侧"
+            else:
+                base_right = False
+                boss_reason = "未识别BOSS名，默认左侧"
+            use_right = (not base_right) if (stuck >= 2 and stuck % 2 == 1) else base_right
+            pick_x = 0.640 if use_right else 0.360
+            logger.info(f"【终局BOSS抉择】{boss_reason} -> 点击选中 {'右侧' if use_right else '左侧'} BOSS ({pick_x:.3f}, 0.450) 并按 ENTER 確認...")
             self.ctx.input.click_rel(pick_x, 0.450, delay_after=0.4, label="【BOSS抉择】选中目标BOSS")
             if not self.ctx.input.tap_action("confirm", delay_after=1.0, label="【BOSS抉择】確認(ENTER)"):
                 self.ctx.input.click_rel(0.890, 0.885, delay_after=1.0, label="【BOSS抉择】点击確認")
@@ -1619,18 +1746,30 @@ class NodeDecisionEngine:
         if raw_img is not None:
             choices = self.get_event_choices(raw_img, state)
             if choices:
-                prio = [c for c in choices if c['priority'] >= 50]   # 确认 / 灵光一闪 / 装备
-                if prio:
-                    n = min(len(prio), 3)
-                    idx = min(stuck, n - 1)
-                    chosen = prio[idx]
-                    why = f"按优先级 [{chosen['tag']}]" + (f" (第{idx + 1}/{n}项)" if n > 1 else "")
+                carve_left_until = getattr(self, "_memory_carve_left_until", 0.0)
+                if carve_left_until > time.time() and len(choices) >= 2 and any("雕琢" in c['text'] for c in choices):
+                    exit_choices = [
+                        c for c in choices
+                        if any(k in c['text'] for k in ("離開", "离开", "事件結束", "事件结束", "結束", "结束"))
+                    ]
+                    if not exit_choices:
+                        exit_choices = [c for c in choices if "雕琢" not in c['text']]
+                    chosen = exit_choices[0] if exit_choices else choices[-1]
+                    why = "记忆雕琢已用完，选离开结束事件"
+                    idx = choices.index(chosen)
                 else:
-                    # 主人规则：1 个就直接点；多个先点第 1 个；同一幕卡住就依次改点第 2、第 3 个（最多 3 个）
-                    n = min(len(choices), 3)
-                    idx = min(stuck, n - 1)
-                    chosen = choices[idx]
-                    why = f"事件框第 {idx + 1}/{n} 个" + ("（上一轮点击后画面未变，轮换中）" if idx > 0 else "")
+                    prio = [c for c in choices if c['priority'] >= 50]   # 确认 / 灵光一闪 / 装备
+                    if prio:
+                        n = min(len(prio), 3)
+                        idx = min(stuck, n - 1)
+                        chosen = prio[idx]
+                        why = f"按优先级 [{chosen['tag']}]" + (f" (第{idx + 1}/{n}项)" if n > 1 else "")
+                    else:
+                        # 主人规则：1 个就直接点；多个先点第 1 个；同一幕卡住就依次改点第 2、第 3 个（最多 3 个）
+                        n = min(len(choices), 3)
+                        idx = min(stuck, n - 1)
+                        chosen = choices[idx]
+                        why = f"事件框第 {idx + 1}/{n} 个" + ("（上一轮点击后画面未变，轮换中）" if idx > 0 else "")
                 if min(stuck, min(len(choices), 3) - 1) > 0:
                     logger.warning(f"【局内事件轮换】检测到 {len(choices)} 个选项，{why} 尝试第 {idx + 1} 项: "
                                    f"[{chosen['tag']}] \"{chosen['text']}\" (得分: {chosen['priority']})，"
@@ -2047,7 +2186,11 @@ class NodeDecisionEngine:
             return True
 
         # 0. Inside 德朗商店 (no camp "休息" / "安全區域" prompts, has shop shelf/service UI)
-        is_camp_hub = any(w in text_corpus for w in ("休息", "体息", "安全區域", "安全区", "使用商店並不會消耗次數", "使用商店并不会消耗次数", "冥想", "訓練", "訓鍊"))
+        is_camp_hub = any(
+            w in text_corpus for w in ("休息", "体息", "安全區域", "安全区", "使用商店並不會消耗次數", "使用商店并不会消耗次数", "冥想", "訓練", "訓鍊")
+        ) or (
+            any(w in text_corpus for w in ("無法使用", "无法使用")) and any(w in text_corpus for w in ("免費", "免费"))
+        )
         is_inside_shop = (not is_camp_hub) and any(
             w in text_corpus for w in (
                 "德朗商店", "購買", "购买", "移除卡牌", "卡牌移除", "卡片移除", "商品",
@@ -2101,16 +2244,22 @@ class NodeDecisionEngine:
             logger.info("【篝火区】已顺利离开篝火区，返回路线地图！")
             return True
 
-        # Check if rest was already consumed / unavailable: press ENTER (▷ 離開) to leave
-        if any(w in text_corpus for w in ["無法使用", "无法使用", "自前无法使用", "目前無法使用"]):
+        # Check if rest was already consumed / unavailable (must NOT confuse with 冥想 無法使用 when 休息 免費 is still active!)
+        has_free_rest = any(w in text_corpus for w in ("免費", "免费")) and any(w in text_corpus for w in ("休息", "体息"))
+        if (not has_free_rest) and any(w in text_corpus for w in ["無法使用", "无法使用", "自前无法使用", "目前無法使用"]):
             self._camp_shop_visited = False
             self._camp_epiphany_clicks = 0
             self._shop_visit_ticks = 0
             self._shop_deleted_card = False
             self._shop_clicked_epiphany = False
-            logger.info("【篝火区】免费休息已使用完毕，按 ENTER 离开营地/商店（官方：ENTER ▷ 離開）...")
-            if not self.ctx.input.tap_action("confirm", delay_after=1.8, label="【营地】离开(ENTER)"):
-                self.ctx.input.click_area_rel(0.84, 0.88, 0.94, 0.95, delay_after=1.8, label="【营地】离开")
+            if "跳過" in text_corpus or "跳过" in text_corpus:
+                logger.info("【篝火区】功能次数已用完，优先按 F1 跳过离开营地（官方：F1 跳過）...")
+                if not self.ctx.input.send_key(KEYS["F1"], delay_after=1.8, label="【营地】跳过离开(F1)"):
+                    self.ctx.input.click_area_rel(0.84, 0.88, 0.94, 0.95, delay_after=1.8, label="【营地】离开")
+            else:
+                logger.info("【篝火区】免费休息已使用完毕，按 ENTER 离开营地/商店（官方：ENTER ▷ 離開）...")
+                if not self.ctx.input.tap_action("confirm", delay_after=1.8, label="【营地】离开(ENTER)"):
+                    self.ctx.input.click_area_rel(0.84, 0.88, 0.94, 0.95, delay_after=1.8, label="【营地】离开")
             return True
 
         # 2. Step 2: Check if confirmation dialog is visible (官方：ENTER 確認 免費)

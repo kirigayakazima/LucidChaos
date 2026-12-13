@@ -135,7 +135,9 @@ REFILL_SLOT_CENTERS: Dict[int, Tuple[float, float]] = {
 }
 REFILL_CANCEL_POS: Tuple[float, float] = (0.351, 0.775)
 REFILL_CONFIRM_POS: Tuple[float, float] = (0.658, 0.775)
-PREP_STAMINA_PLUS_POS: Tuple[float, float] = (0.976, 0.095)
+PREP_STAMINA_PLUS_POS: Tuple[float, float] = (0.974, 0.055)
+TOP_BACK_POS: Tuple[float, float] = (0.045, 0.093)
+TOP_HOME_POS: Tuple[float, float] = (0.900, 0.095)
 CRYSTAL_REFILL_TOKENS = (
     "水晶",
     "一定區間",
@@ -294,6 +296,15 @@ def is_sim_settlement(corpus: str) -> bool:
 
 
 def is_sim_battle(targets, corpus: str, game_state=None) -> bool:
+    if not (corpus or "").strip():
+        return False
+    non_combat_markers = (
+        "方舟都市", "卡厄思", "模擬", "模凝", "救援",
+        "配置隊伍", "配置隧伍", "戰鬥訓練", "當日行程",
+        "阿爾基亞", "潛力材料", "記憶碎片",
+    )
+    if any(k in corpus for k in non_combat_markers):
+        return False
     has_left_ep = any(
         (getattr(t, "text", "") or "").strip().upper() == "EP"
         and getattr(t, "center_rel", (1.0, 0.0))[0] < 0.15
@@ -306,9 +317,61 @@ def is_sim_battle(targets, corpus: str, game_state=None) -> bool:
         has_left_ep
         or "CTRL" in corpus
         or "/10" in corpus
-        or ("F1" in corpus and "F2" in corpus and "F3" in corpus and "重新" not in corpus)
+        or ("F1" in corpus and "F2" in corpus and "F3" in corpus and any(k in corpus for k in ("EP", "AP", "回合", "結束", "结束")))
         or (screen_name == "BATTLE" and conf >= 20.0)
     )
+
+
+def classify_outer_scene(corpus: str, targets=(), game_state=None) -> str:
+    """Classify current outer-game / daily UI screen into stable scene tags for logging & fixture sampling."""
+    text = corpus or ""
+    if is_stamina_refill_modal(text):
+        return "DAILY_REFILL_MODAL"
+    if "得道具" in text and any(k in text for k in ("關閉視窗", "關阴視窗", "點擎", "點擊")):
+        return "DAILY_REWARD_POPUP"
+    if not any(k in text for k in ("政策室", "提案政策", "印章")) and any(
+        k in text
+        for k in (
+            "自動配置", "自动配置", "副官",
+            "目標設定完成", "目标设定完成", "作戰目標", "作战目标", "作目標", "作目标",
+            "災難修復", "灾难修复", "修復作戰", "修复作战", "修復作", "穩定化", "稳定化",
+            "達成獎勵", "达成奖励", "達成樊",
+        )
+    ):
+        return "DAILY_DISASTER_POPUP"
+    if "方舟都市" in text and any(k in text for k in ("卡厄思", "模擬", "模凝", "救援", "故事")):
+        return "DAILY_LOBBY"
+    if "方舟都市" in text and sum(1 for k in ("市中心", "渡假區", "學院", "行政區域") if k in text) >= 2:
+        return "DAILY_ARK_CITY"
+    if ("内用" in text or "內用" in text) and ("外带" in text or "外帶" in text):
+        return "DAILY_CAFE_MENU"
+    if "庭院咖啡" in text and not any(k in text for k in ("星光食堂", "政策室", "諾諾商店")):
+        return "DAILY_CAFE"
+    if "政策室" in text and not any(k in text for k in ("庭院咖啡", "星光食堂", "諾諾商店")):
+        return "DAILY_POLICY"
+    if "外出報告" in text or "好感度上升" in text:
+        return "DAILY_OUTING_REPORT"
+    if "外出" in text and ("一起消磨" in text or "送禮" in text):
+        return "DAILY_OUTING_DETAIL"
+    if "行政區域" in text:
+        return "DAILY_OUTING_MAP"
+    if is_sim_settlement(text):
+        return "DAILY_SIM_SETTLE"
+    if is_sim_battle(targets, text, game_state=game_state):
+        return "DAILY_SIM_BATTLE"
+    if any(k in text for k in ("配置隊伍", "配置隧伍", "配置伍", "配置队伍")):
+        return "DAILY_SIM_PREP"
+    if any(k in text for k in ("内容介绍", "內容介紹", "記憶碎片", "潛力", "潜力", "成長", "成长")) and any(
+        k in text for k in ("20", "30", "60")
+    ):
+        return "DAILY_SIM_LIST"
+    if any(k in text for k in ("戰鬥訓練", "战斗训练", "超空間的流域", "哀嚎螺旋塔", "哀濠螺旋塔")):
+        return "DAILY_SIM_HUB"
+    if any(k in text for k in ("當日行程", "当日行程", "日程進度", "日程进度")):
+        return "DAILY_CLAIM_F3"
+    if any(k in text for k in ("阿爾基亞", "阿尔基亚", "解鎖額外資料", "解锁额外资料")):
+        return "DAILY_CLAIM_F2"
+    return "DAILY_UNKNOWN"
 
 
 def _match_stage_target(targets, cat_key: str, stage_cfg: Dict[str, Any]):
@@ -437,11 +500,22 @@ class DailyTaskRunner:
         self.is_finished = False
 
         # Sub-state trackers
+        self._coffee_order_attempts = 0
         self._outing_done_cur = False
         self._outing_started_pin = None
         self._outing_no_pin_rounds = 0
+        self._outing_exhausted_pins: List[Tuple[float, float]] = []
+        self._outing_last_pin: Optional[Tuple[float, float]] = None
+        self._outing_pin_attempts = 0
+        self._outing_completed_count = 0
+        self._exit_esc_count = 0
         self._stamina_runs = 0
         self._last_settle_stamina: Optional[int] = None
+        self._in_sim_battle = False
+        self._battle_last_seen_ts = 0.0
+        self._last_efficiency = 1
+        self._stamina_refill_dismiss_count = 0
+        self.last_scene_tag = "DAILY_INIT"
         self._claim_f3_done = False
         self._claim_f2_done = False
         self._phase_ticks = 0
@@ -519,11 +593,57 @@ class DailyTaskRunner:
             if area < min_area:
                 continue
             x, y, bw, bh = cv2.boundingRect(c)
-            # Heart sits slightly top-left of avatar pin; click slightly below-right toward avatar center
-            rx = (x + bw * 0.85 + int(0.12 * w)) / w
-            ry = min(0.73, (y + bh * 1.45 + int(0.12 * h)) / h)
+            # 若整个水滴形粉色外框也被框入 (bh/h >= 0.09)，中心即角色头像，绝不能再下移 1.45*bh 点空到路面上
+            if (bh / h) >= 0.09:
+                rx = (x + bw * 0.50 + int(0.12 * w)) / w
+                ry = min(0.73, (y + bh * 0.50 + int(0.12 * h)) / h)
+            else:
+                # 仅框到头顶小爱心角标时：向右下偏置落到头像中心
+                rx = (x + bw * 0.85 + int(0.12 * w)) / w
+                ry = min(0.73, (y + bh * 1.45 + int(0.12 * h)) / h)
             pins.append((rx, ry))
         return pins
+
+    def _handle_disaster_op_popup(self, corpus: str) -> bool:
+        """Handle Ark City Disaster Repair Operation evaluation / target-selection / deputy popups."""
+        if any(k in corpus for k in ("政策室", "提案政策", "印章")):
+            return False
+        if any(k in corpus for k in ("自動配置", "自动配置", "副官")):
+            logger.info("【方舟都市 -> 灾难修复作战】任命作战副官 -> 点击【自動配置】并【完成】...")
+            self.ctx.input.click_rel(0.560, 0.928, delay_after=0.6, label="【政策室】自動配置副官")
+            self.ctx.input.click_rel(0.840, 0.928, delay_after=1.6, label="【政策室】完成副官任命")
+            return True
+        if any(k in corpus for k in (
+            "目標設定完成", "目标设定完成", "作戰目標", "作战目标", "作目標", "作目标"
+        )):
+            logger.info("【方舟都市 -> 灾难修复作战】选择作战目标并点击【目標設定完成】...")
+            self.ctx.input.click_rel(0.500, 0.550, delay_after=0.5, label="【政策室】选择作战目标")
+            self.ctx.input.click_rel(0.840, 0.925, delay_after=1.6, label="【政策室】目標設定完成")
+            return True
+        if any(k in corpus for k in (
+            "災難修復", "灾难修复", "修復作戰", "修复作战", "修復作", "穩定化", "稳定化",
+            "達成獎勵", "达成奖励", "達成樊", "達成励", "倒數", "倒数",
+            # OCR 实测变体（2026-12-13 卡死取证）：标题"災難修復作戰"读不出、"達成獎勵"读成"達成励"、
+            # 副标题读成"完成高度化觀系統"。不加这些变体会漏判 -> 掉进 _exit_to_lobby 死循环。
+            "高度化觀", "高度化观", "觀測系統", "观测系统",
+        )):
+            logger.info("【方舟都市 -> 灾难修复作战】检测到评估结算弹窗 -> 点击右下【確認】(0.880, 0.920)...")
+            self.ctx.input.click_rel(0.880, 0.920, delay_after=1.6, label="【政策室】灾难修复確認")
+            return True
+        return False
+
+    def _exit_to_lobby(self, log_prefix: str = "【日常】") -> None:
+        self._exit_esc_count += 1
+        if self._exit_esc_count <= 2:
+            logger.info(f"{log_prefix}当前不在大厅，按 ESC 返回上一层...")
+            if self.ctx.input.send_key(win32con.VK_ESCAPE, delay_after=1.4, label=f"{log_prefix}ESC返回大厅"):
+                return
+        if self._exit_esc_count % 2 == 1:
+            logger.info(f"{log_prefix}ESC 未能返回大厅，点击左上角【返回】(第 {self._exit_esc_count} 次)...")
+            self.ctx.input.click_rel(*TOP_BACK_POS, delay_after=1.4, label=f"{log_prefix}点击左上返回")
+        else:
+            logger.info(f"{log_prefix}ESC 未能返回大厅，点击右上角【主页】(第 {self._exit_esc_count} 次)...")
+            self.ctx.input.click_rel(*TOP_HOME_POS, delay_after=1.4, label=f"{log_prefix}点击右上主页")
 
     def _navigate_to_ark_city(self, corpus: str) -> bool:
         """Navigate from Lobby/screensaver/sub-pages into Ark City top hub."""
@@ -538,11 +658,13 @@ class DailyTaskRunner:
             # Lobby screensaver idle state
             self.ctx.input.click_rel(0.50, 0.50, delay_after=1.0, label="【日常】唤醒大厅UI")
             return False
+        if self._handle_disaster_op_popup(corpus):
+            return False
         # In some other menu (e.g., Simulation, Cafe, Policy), go back or Home
         if any(k in corpus for k in ("政策室", "庭院咖啡", "外出", "研究設施", "行政區域")):
             self.ctx.input.click_rel(0.045, 0.093, delay_after=1.4, label="【日常】返回方舟都市")
             return False
-        self.ctx.input.click_rel(0.900, 0.095, delay_after=1.6, label="【日常】返回主页")
+        self._exit_to_lobby("【日常】")
         return False
 
     # ------------------------------------------------------------------
@@ -563,7 +685,15 @@ class DailyTaskRunner:
                 log_prefix="【清体力】",
             )
             if res in ("dismissed", "exhausted") and self.phase == "STAMINA":
-                self._advance_to_next_enabled_phase()
+                self._stamina_refill_dismiss_count += 1
+                if self._stamina_refill_dismiss_count >= 2:
+                    logger.warning(
+                        f"【清体力】连续 {self._stamina_refill_dismiss_count} 次弹出补体弹窗，确认自然体力已不足 -> 推进下一阶段..."
+                    )
+                    self._in_sim_battle = False
+                    self._advance_to_next_enabled_phase()
+                else:
+                    logger.info("【清体力】已安全关闭「補充埃忒耳」弹窗，继续核验当前阶段与剩余体力...")
             return True
         return False
 
@@ -586,9 +716,13 @@ class DailyTaskRunner:
         targets = list(frame.targets)
         texts = [t.text for t in targets]
         corpus = " ".join(texts)
+        self.last_scene_tag = classify_outer_scene(corpus, targets, game_state=game_state)
 
         if self._handle_safety_modals(img, targets, corpus):
             return True
+
+        if self._is_lobby(corpus) or self._is_ark_city_hub(corpus):
+            self._exit_esc_count = 0
 
         self._phase_ticks += 1
 
@@ -616,34 +750,75 @@ class DailyTaskRunner:
             self._advance_to_next_enabled_phase()
             return True
 
-        # 点餐菜单弹窗：內用(+80) vs 外帶(+1 充电货币)
+        # 1.5 点餐菜单弹窗：按规则固定选择【內用/现点 (+80体力)】，不选外帶
         if ("内用" in corpus or "內用" in corpus) and ("外带" in corpus or "外帶" in corpus):
-            stam = self._parse_stamina(texts)
-            cur_stam = stam[0] if stam else 200
-            max_stam = stam[1] if stam else 245
-            if cur_stam <= max_stam - 80:
-                logger.info(f"【方舟都市 -> 咖啡】当前体力 {cur_stam}/{max_stam}，选择【內用 (+80体力)】...")
-                self.ctx.input.click_rel(0.629, 0.500, delay_after=0.6, label="【咖啡】选择內用")
+            logger.info("【方舟都市 -> 咖啡】按规则固定选择【內用/现点 (+80体力)】...")
+            dine_btn = next((t for t in targets if "內用" in t.text or "内用" in t.text), None)
+            if dine_btn is not None:
+                self.ctx.input.click_target(dine_btn, delay_after=0.6, label="【咖啡】选择內用")
             else:
-                logger.info(f"【方舟都市 -> 咖啡】当前体力 {cur_stam}/{max_stam} 较充裕，选择【外帶 (+1充电货币)】防溢出...")
-                self.ctx.input.click_rel(0.846, 0.500, delay_after=0.6, label="【咖啡】选择外帶")
-            self.ctx.input.click_rel(0.737, 0.839, delay_after=1.8, label="【咖啡】确认點餐")
+                self.ctx.input.click_rel(0.629, 0.500, delay_after=0.6, label="【咖啡】选择內用")
+            confirm_btn = next(
+                (
+                    t for t in targets
+                    if t.center_rel[0] >= 0.55 and t.center_rel[1] >= 0.75
+                    and any(k in t.text for k in ("點餐", "点餐", "確認", "确认"))
+                ),
+                None,
+            )
+            if confirm_btn is not None:
+                self.ctx.input.click_target(confirm_btn, delay_after=1.8, label="【咖啡】确认點餐")
+            else:
+                self.ctx.input.click_rel(0.737, 0.839, delay_after=1.8, label="【咖啡】确认點餐")
             return True
 
-        # 方舟都市主页 -> 点击 庭院咖啡廳（必须先于 "庭院咖啡" in corpus 判定，否则底部图标文字会误触发！）
+        # 2. 方舟都市主页 -> 点击 庭院咖啡廳（必须先于 "庭院咖啡" in corpus 判定，否则底部图标文字会误触发！）
         if self._is_ark_city_hub(corpus):
             logger.info("【方舟都市 -> 咖啡】点击进入【庭院咖啡廳】...")
             self.ctx.input.click_rel(0.444, 0.850, delay_after=1.5, label="【方舟都市】庭院咖啡廳")
             return True
 
-        # 咖啡厅主界面（排除方舟都市主城/行政区域底栏同时出现"星光食堂/政策室"的情况）
+        # 3. 咖啡厅主界面（排除方舟都市主城/行政区域底栏同时出现"星光食堂/政策室"的情况）
         if "庭院咖啡" in corpus and not any(k in corpus for k in ("星光食堂", "政策室", "諾諾商店")):
-            order_btn = next((t for t in targets if "點餐" in t.text or "点餐" in t.text), None)
+            if any(k in corpus for k in ("已點餐", "已点餐", "已完成", "明日", "0/1", "今日已", "次數不足", "次数不足")):
+                logger.info("【方舟都市 -> 咖啡】OCR 检测到今日咖啡已完成/不可点餐，返回方舟都市推进下一阶段...")
+                self.ctx.input.click_rel(0.045, 0.093, delay_after=1.4, label="【咖啡】返回方舟都市")
+                self._advance_to_next_enabled_phase()
+                return True
+
+            order_btn = next(
+                (t for t in targets if ("點餐" in t.text or "点餐" in t.text) and "已點餐" not in t.text and "已点餐" not in t.text),
+                None,
+            )
             if order_btn is not None:
-                logger.info("【方舟都市 -> 咖啡】进入庭院咖啡廳，点击右下【點餐】...")
+                h_img, w_img = img.shape[:2]
+                bbox = getattr(order_btn, "bbox", None)
+                if bbox and len(bbox) == 4:
+                    bx, by, bw, bh = bbox
+                    px = max(16, int(0.03 * w_img))
+                    py = max(10, int(0.02 * h_img))
+                    x1, y1 = max(0, int(bx) - px), max(0, int(by) - py)
+                    x2, y2 = min(w_img, int(bx + bw) + px), min(h_img, int(by + bh) + py)
+                else:
+                    x1, y1 = int(0.72 * w_img), int(0.75 * h_img)
+                    x2, y2 = int(0.97 * w_img), int(0.93 * h_img)
+                crop = img[y1:y2, x1:x2]
+                vivid = 0
+                if crop.size > 0:
+                    hsv = cv2.cvtColor(crop, cv2.COLOR_BGR2HSV)
+                    vivid = int(np.count_nonzero(cv2.inRange(hsv, np.array([0, 80, 130]), np.array([180, 255, 255]))))
+                if vivid < 150 or self._coffee_order_attempts >= 2:
+                    logger.info(
+                        f"【方舟都市 -> 咖啡】點餐按钮已置灰或达到尝试上限 (彩色像素={vivid}, attempts={self._coffee_order_attempts}) -> 今日咖啡已完成，返回方舟都市..."
+                    )
+                    self.ctx.input.click_rel(0.045, 0.093, delay_after=1.4, label="【咖啡】返回方舟都市")
+                    self._advance_to_next_enabled_phase()
+                    return True
+                self._coffee_order_attempts += 1
+                logger.info(f"【方舟都市 -> 咖啡】进入庭院咖啡廳，点击右下【點餐】(第{self._coffee_order_attempts}次, 彩色像素={vivid})...")
                 self.ctx.input.click_target(order_btn, delay_after=1.2, label="【咖啡】點餐")
                 return True
-            if self._phase_ticks > 3:
+            if self._phase_ticks > 2:
                 logger.info("【方舟都市 -> 咖啡】今日咖啡已领取完毕（无點餐入口），返回方舟都市...")
                 self.ctx.input.click_rel(0.045, 0.093, delay_after=1.4, label="【咖啡】返回方舟都市")
                 self._advance_to_next_enabled_phase()
@@ -656,6 +831,8 @@ class DailyTaskRunner:
     # Phase 2: Policy Office (政策室)
     # ------------------------------------------------------------------
     def _step_policy(self, img, targets, texts, corpus) -> bool:
+        if self._handle_disaster_op_popup(corpus):
+            return True
         if "政策室" in corpus and not any(k in corpus for k in ("庭院咖啡", "星光食堂", "諾諾商店")):
             # 1. 已无待处理政策
             if any(k in corpus for k in ("目前没有待", "目前沒有待", "已經確認所有案件", "已經确懿所有案件", "8/0", "0/8")):
@@ -698,10 +875,20 @@ class DailyTaskRunner:
     # ------------------------------------------------------------------
     # Phase 3: Admin District Outings (行政區域外出 3/3)
     # ------------------------------------------------------------------
+    def _record_outing_pin_exhausted(self) -> None:
+        if self._outing_last_pin is None:
+            return
+        lx, ly = self._outing_last_pin
+        if not any(abs(lx - ex) < 0.05 and abs(ly - ey) < 0.05 for ex, ey in self._outing_exhausted_pins):
+            self._outing_exhausted_pins.append((lx, ly))
+        self._outing_last_pin = None
+
     def _step_outing(self, img, targets, texts, corpus) -> bool:
-        # 1. 已清完 0/3
-        if "外出" in corpus and "0/3" in corpus:
-            logger.info("【方舟都市 -> 外出】今日 3/3 次外出邀约已全部清完 (0/3)，返回方舟都市...")
+        # 1. 已清完 0/3 或已完成 3 次 / 本阶段保护超时
+        if ("外出" in corpus and re.search(r"0\s*/\s*3", corpus)) or self._outing_completed_count >= 3 or self._phase_ticks >= 90:
+            logger.info(
+                f"【方舟都市 -> 外出】外出阶段结束 (已完成={self._outing_completed_count}, ticks={self._phase_ticks})，返回方舟都市..."
+            )
             self.ctx.input.click_rel(0.045, 0.093, delay_after=1.4, label="【外出】返回方舟都市")
             self._advance_to_next_enabled_phase()
             return True
@@ -714,26 +901,33 @@ class DailyTaskRunner:
 
         # 3. 外出報告 / 好感度上升
         if "外出報告" in corpus or "好感度上升" in corpus:
+            if not self._outing_done_cur:
+                self._outing_completed_count += 1
             self._outing_done_cur = True
-            logger.info("【方舟都市 -> 外出】完成本次外出，关闭外出报告...")
+            self._record_outing_pin_exhausted()
+            logger.info(f"【方舟都市 -> 外出】完成本次外出 ({self._outing_completed_count}/3)，关闭外出报告...")
             self.ctx.input.click_rel(0.50, 0.80, delay_after=1.5, label="【外出】关闭外出報告")
             return True
 
         # 4. 得道具弹窗
         if "得道具" in corpus and ("關閉視窗" in corpus or "關阴視窗" in corpus or "點擎" in corpus or "點擊" in corpus):
             self._outing_done_cur = True
+            self._record_outing_pin_exhausted()
             self.ctx.input.click_rel(0.15, 0.50, delay_after=1.2, label="【外出】关闭奖励弹窗")
             return True
 
         # 5. 角色外出详情页
         if "外出" in corpus and ("一起消磨" in corpus or "送禮" in corpus):
-            # 如果当前按钮灰掉或刚做完这名角色，返回行政區域选下一名粉色心形角色
+            # 如果当前按钮灰掉或刚做完这名角色，将该坐标加入已访问黑名单并返回行政區域选下一名角色
             btn_crop = img[int(0.81 * img.shape[0]):int(0.89 * img.shape[0]), int(0.69 * img.shape[1]):int(0.97 * img.shape[1])]
             hsv_btn = cv2.cvtColor(btn_crop, cv2.COLOR_BGR2HSV) if btn_crop.size > 0 else None
             is_orange = hsv_btn is not None and np.count_nonzero(cv2.inRange(hsv_btn, np.array([8, 120, 140]), np.array([25, 255, 255]))) >= 1500
             if self._outing_done_cur or not is_orange:
                 self._outing_done_cur = False
-                logger.info("【方舟都市 -> 外出】当前角色今日已外出，返回【行政區域】选择下一位角色...")
+                self._record_outing_pin_exhausted()
+                logger.info(
+                    f"【方舟都市 -> 外出】当前角色今日已外出（已排除 {len(self._outing_exhausted_pins)} 个位置），返回【行政區域】选择下一位角色..."
+                )
                 self.ctx.input.click_rel(0.045, 0.093, delay_after=1.4, label="【外出】返回行政區域")
                 return True
             logger.info("【方舟都市 -> 外出】点击【一起消磨時間】发起外出...")
@@ -746,19 +940,38 @@ class DailyTaskRunner:
             self.ctx.input.click_rel(0.789, 0.460, delay_after=1.5, label="【方舟都市】行政區域")
             return True
 
-        # 6. 行政區域地图：查找粉色心形气泡
+        # 6. 行政區域地图：查找粉色心形气泡（自动跳过已访问坐标）
         if "行政區域" in corpus:
             self._outing_done_cur = False
             pins = self._find_pink_outing_pins(img)
-            if pins:
+            avail = [
+                p for p in pins
+                if not any(abs(p[0] - ex) < 0.055 and abs(p[1] - ey) < 0.055 for ex, ey in self._outing_exhausted_pins)
+            ]
+            avail.sort(key=lambda p: (round(p[0], 2), round(p[1], 2)))
+            if avail:
                 self._outing_no_pin_rounds = 0
-                px, py = pins[0]
-                logger.info(f"【方舟都市 -> 外出】发现 {len(pins)} 个可外出粉色气泡，点击首位 ({px:.3f}, {py:.3f})...")
+                px, py = avail[0]
+                same_pin = (
+                    self._outing_last_pin is not None
+                    and abs(px - self._outing_last_pin[0]) < 0.03
+                    and abs(py - self._outing_last_pin[1]) < 0.03
+                )
+                self._outing_pin_attempts = (self._outing_pin_attempts + 1) if same_pin else 1
+                self._outing_last_pin = (px, py)
+                if self._outing_pin_attempts >= 4:
+                    logger.warning(f"【方舟都市 -> 外出】同一气泡连续 {self._outing_pin_attempts} 次未进入详情，跳过并切换下一位...")
+                    self._record_outing_pin_exhausted()
+                    self._outing_pin_attempts = 0
+                    return True
+                logger.info(
+                    f"【方舟都市 -> 外出】发现 {len(pins)} 个粉色气泡 (未尝试 {len(avail)} 个)，点击 ({px:.3f}, {py:.3f})..."
+                )
                 self.ctx.input.click_rel(px, py, delay_after=1.5, label="【外出】点击粉色角色气泡")
                 return True
             self._outing_no_pin_rounds += 1
-            if self._outing_no_pin_rounds >= 2:
-                logger.info("【方舟都市 -> 外出】行政區域无可用粉色外出气泡，结束外出阶段...")
+            if self._outing_no_pin_rounds >= 2 or len(pins) > 0:
+                logger.info("【方舟都市 -> 外出】行政區域已无未访问的可外出粉色气泡，结束外出阶段...")
                 self.ctx.input.click_rel(0.045, 0.093, delay_after=1.2, label="【外出】返回方舟都市")
                 self._advance_to_next_enabled_phase()
             return True
@@ -794,75 +1007,13 @@ class DailyTaskRunner:
         stages = cat.get("stages", [])
         stage_cfg = next((s for s in stages if s["name"] == stage_name), stages[0] if stages else None)
 
-        # 1. 战斗中（交由 BattleManager 执行 16:10 安全原生 AUTO + CTRL 2X）
-        if any(w in corpus for w in ("結束這回合", "结束这回合", "可用的卡牌")):
-            self.ctx.input.tap_action("confirm", delay_after=1.2, label="【清体力】确认结束回合")
-            return True
-        if any(w in corpus for w in ("點數不足", "点数不足", "自我意識點數")):
-            self.ctx.input.tap_action("cancel", delay_after=0.8, label="【清体力】取消选牌(ESC)")
+        # 0. 大厅待机/大厅优先判定，防止误识别为战斗观战
+        if not corpus.strip():
+            self.ctx.input.click_rel(0.50, 0.50, delay_after=0.8, label="【清体力】唤醒大厅UI")
             return True
 
-        if is_sim_battle(targets, corpus, game_state=game_state) and not is_sim_settlement(corpus):
-            gs = game_state if game_state is not None else SimpleNamespace(
-                raw_texts=texts, targets=targets, screen=ScreenState.BATTLE, frame=frame
-            )
-            self.battle_mgr.play_round(gs, raw_img=img)
-            time.sleep(1.2)
-            return True
-
-        # 2. 战斗结算页（「重新開始」 / 「收集記憶碎片」 / 「獎勵」 + 確認）
-        if is_sim_settlement(corpus):
-            stam = self._parse_stamina(texts)
-            cur_stam = stam[0] if stam else 0
-            if cur_stam >= cost and cur_stam != self._last_settle_stamina:
-                self._last_settle_stamina = cur_stam
-                self._stamina_runs += 1
-                logger.info(f"【清体力】第 {self._stamina_runs} 把结束，剩余体力 {cur_stam}/{stam[1] if stam else 245} >= {cost}，点击【重新開始】继续...")
-                self.ctx.input.click_rel(0.660, 0.875, delay_after=2.2, label="【清体力】重新開始")
-                return True
-            logger.info(f"【清体力】自然体力已不足单次消耗 ({cur_stam} < {cost})，点击【確認】退出结算（严禁补体）...")
-            self.ctx.input.click_rel(0.880, 0.875, delay_after=2.0, label="【清体力】確認退出")
-            self._advance_to_next_enabled_phase()
-            return True
-
-        # 3. 配队准备界面（配置隊伍 + 進入）
-        if any(k in corpus for k in ("配置隊伍", "配置隧伍", "配置伍", "配置队伍")):
-            if stage_cfg and not prep_stage_matches(targets, cat_key, stage_cfg):
-                logger.warning(f"【清体力】当前备战关卡与设定【{stage_cfg['name']}】不符，点击返回重选...")
-                self.ctx.input.click_rel(0.045, 0.093, delay_after=1.4, label="【清体力】返回重选副本")
-                return True
-            stam = self._parse_stamina(texts)
-            cur_stam = stam[0] if stam is not None else None
-            action, _ = adjust_prep_efficiency_and_enter(
-                self.ctx,
-                targets,
-                corpus,
-                cur_stam,
-                cost,
-                stage_cfg["name"] if stage_cfg else "默认",
-                log_prefix="【清体力】",
-            )
-            if action == "insufficient":
-                logger.info(f"【清体力】当前自然体力 {stam[0]}/{stam[1]} < {cost}，无需消耗也不补体，结束清体力阶段...")
-                self.ctx.input.click_rel(0.900, 0.095, delay_after=1.5, label="【清体力】返回大厅")
-                self._advance_to_next_enabled_phase()
-            return True
-
-        # 4. 戰鬥訓練内部（左侧类别栏 + 右侧子副本，含下拉滚动）
-        if any(k in corpus for k in ("内容介绍", "內容介紹", "記憶碎片", "潛力", "潜力", "成長", "成长")) and any(
-            k in corpus for k in ("20", "30", "60")
-        ):
-            select_sim_training_stage(self.ctx, targets, cat_key, cat, stage_cfg, log_prefix="【清体力】")
-            return True
-
-        # 5. 模擬主页（戰鬥訓練 / 超空間的流域 / 哀嚎螺旋塔）
-        if any(k in corpus for k in ("戰鬥訓練", "战斗训练", "超空間的流域", "哀嚎螺旋塔", "哀濠螺旋塔")):
-            logger.info("【清体力】进入模擬第 1 项【戰鬥訓練】...")
-            self.ctx.input.click_rel(0.145, 0.550, delay_after=1.6, label="【模擬】戰鬥訓練")
-            return True
-
-        # 6. 从大厅 / 方舟都市返回大厅再进 模擬
         if self._is_lobby(corpus):
+            self._in_sim_battle = False
             stam = self._parse_stamina(texts)
             if stam is not None and stam[0] < cost:
                 logger.info(f"【清体力】大厅检测到体力 {stam[0]}/{stam[1]} < {cost}，直接跳过清体力阶段...")
@@ -873,17 +1024,121 @@ class DailyTaskRunner:
                 self.ctx.input.click_rel(0.899, 0.368, delay_after=1.6, label="【清体力】点击模擬")
             return True
 
-        if not corpus.strip():
-            self.ctx.input.click_rel(0.50, 0.50, delay_after=0.8)
+        # 1. 战斗中（交由 BattleManager 执行 16:10 安全原生 AUTO + CTRL 2X）
+        if any(w in corpus for w in ("結束這回合", "结束这回合", "可用的卡牌")):
+            self._in_sim_battle = True
+            self._battle_last_seen_ts = time.time()
+            self.ctx.input.tap_action("confirm", delay_after=1.2, label="【清体力】确认结束回合")
+            return True
+        if any(w in corpus for w in ("點數不足", "点数不足", "自我意識點數")):
+            self._in_sim_battle = True
+            self._battle_last_seen_ts = time.time()
+            self.ctx.input.tap_action("cancel", delay_after=0.8, label="【清体力】取消选牌(ESC)")
             return True
 
-        self.ctx.input.click_rel(0.900, 0.095, delay_after=1.5, label="【清体力】返回主页")
+        if is_sim_battle(targets, corpus, game_state=game_state) and not is_sim_settlement(corpus):
+            self._in_sim_battle = True
+            self._battle_last_seen_ts = time.time()
+            self._stamina_refill_dismiss_count = 0
+            gs = game_state if game_state is not None else SimpleNamespace(
+                raw_texts=texts, targets=targets, screen=ScreenState.BATTLE, frame=frame
+            )
+            self.battle_mgr.play_round(gs, raw_img=img)
+            time.sleep(1.2)
+            return True
+
+        # 2. 战斗结算页（「重新開始」 / 「收集記憶碎片」 / 「獎勵」 + 確認）
+        if is_sim_settlement(corpus):
+            self._in_sim_battle = False
+            self._stamina_refill_dismiss_count = 0
+            stam = self._parse_stamina(texts)
+            cur_stam = stam[0] if stam else 0
+            max_stam = stam[1] if stam else 245
+            if cur_stam < cost:
+                logger.info(f"【清体力】自然体力已不足单次消耗 ({cur_stam} < {cost})，点击【確認】退出结算（严禁补体）...")
+                self.ctx.input.click_rel(0.880, 0.875, delay_after=2.0, label="【清体力】確認退出")
+                self._advance_to_next_enabled_phase()
+                return True
+            needed_for_same_eff = max(1, self._last_efficiency) * cost
+            if cur_stam >= needed_for_same_eff and cur_stam != self._last_settle_stamina:
+                self._last_settle_stamina = cur_stam
+                self._stamina_runs += max(1, self._last_efficiency)
+                self._in_sim_battle = True
+                self._battle_last_seen_ts = time.time()
+                logger.info(
+                    f"【清体力】第 {self._stamina_runs} 把结束，剩余体力 {cur_stam}/{max_stam} >= {needed_for_same_eff} (x{self._last_efficiency})，点击【重新開始】继续..."
+                )
+                self.ctx.input.click_rel(0.660, 0.875, delay_after=2.2, label="【清体力】重新開始")
+                return True
+            logger.info(
+                f"【清体力】剩余体力 {cur_stam}/{max_stam} 不足当前倍率 x{self._last_efficiency} ({needed_for_same_eff})，点击【確認】回备战界面下调倍率..."
+            )
+            self.ctx.input.click_rel(0.880, 0.875, delay_after=2.0, label="【清体力】確認回备战调倍率")
+            return True
+
+        # 3. 配队准备界面（配置隊伍 + 進入）
+        if any(k in corpus for k in ("配置隊伍", "配置隧伍", "配置伍", "配置队伍")):
+            self._in_sim_battle = False
+            if stage_cfg and not prep_stage_matches(targets, cat_key, stage_cfg):
+                logger.warning(f"【清体力】当前备战关卡与设定【{stage_cfg['name']}】不符，点击返回重选...")
+                self.ctx.input.click_rel(*TOP_BACK_POS, delay_after=1.4, label="【清体力】返回重选副本")
+                return True
+            stam = self._parse_stamina(texts)
+            cur_stam = stam[0] if stam is not None else None
+            action, eff_used = adjust_prep_efficiency_and_enter(
+                self.ctx,
+                targets,
+                corpus,
+                cur_stam,
+                cost,
+                stage_cfg["name"] if stage_cfg else "默认",
+                log_prefix="【清体力】",
+            )
+            if action == "entered":
+                self._last_efficiency = max(1, eff_used)
+                self._in_sim_battle = True
+                self._battle_last_seen_ts = time.time()
+                self._stamina_refill_dismiss_count = 0
+            elif action == "insufficient":
+                logger.info(f"【清体力】当前自然体力 {stam[0]}/{stam[1]} < {cost}，无需消耗也不补体，结束清体力阶段...")
+                self.ctx.input.click_rel(*TOP_HOME_POS, delay_after=1.5, label="【清体力】返回大厅")
+                self._advance_to_next_enabled_phase()
+            return True
+
+        # 4. 戰鬥訓練内部（左侧类别栏 + 右侧子副本，含下拉滚动）
+        if any(k in corpus for k in ("内容介绍", "內容介紹", "記憶碎片", "潛力", "潜力", "成長", "成长")) and any(
+            k in corpus for k in ("20", "30", "60")
+        ):
+            self._in_sim_battle = False
+            select_sim_training_stage(self.ctx, targets, cat_key, cat, stage_cfg, log_prefix="【清体力】")
+            return True
+
+        # 5. 模擬主页（戰鬥訓練 / 超空間的流域 / 哀嚎螺旋塔）
+        if any(k in corpus for k in ("戰鬥訓練", "战斗训练", "超空間的流域", "哀嚎螺旋塔", "哀濠螺旋塔")):
+            self._in_sim_battle = False
+            logger.info("【清体力】进入模擬第 1 项【戰鬥訓練】...")
+            self.ctx.input.click_rel(0.145, 0.550, delay_after=1.6, label="【模擬】戰鬥訓練")
+            return True
+
+        # 6. 战斗演出/切波过渡保护：刚在战斗中时绝不按 ESC / 返回 / 主页
+        if self._in_sim_battle and (time.time() - self._battle_last_seen_ts) < 25.0:
+            logger.info("【清体力】模拟战动画/切波过渡中，等待战斗界面稳定（禁止中途返回主页）...")
+            time.sleep(0.8)
+            return True
+
+        # 7. 退出非大厅界面回到大厅再进 模擬
+        self._exit_to_lobby("【清体力】")
         return True
 
     # ------------------------------------------------------------------
     # Phase 5: Claim Daily Schedule (F3) & Battle Pass (F2)
     # ------------------------------------------------------------------
     def _step_claim(self, img, targets, texts, corpus) -> bool:
+        if self._phase_ticks >= 30:
+            logger.warning(f"【日常领奖】CLAIM 阶段已超过 {self._phase_ticks} 轮，保护性结束日常流程...")
+            self._advance_to_next_enabled_phase()
+            return True
+
         if "得道具" in corpus and ("關閉視窗" in corpus or "關阴視窗" in corpus or "點擎" in corpus or "點擊" in corpus):
             self.ctx.input.click_rel(0.15, 0.50, delay_after=1.0, label="【领奖】关闭道具弹窗")
             return True
@@ -892,8 +1147,12 @@ class DailyTaskRunner:
         if any(k in corpus for k in ("當日行程", "当日行程", "日程進度", "日程进度")):
             if not self._claim_f3_done:
                 self._claim_f3_done = True
-                logger.info("【日常领奖 -> F3 當日行程】点击左下【全部領取】...")
-                self.ctx.input.click_rel(0.190, 0.805, delay_after=1.4, label="【F3】全部領取")
+                logger.info("【日常领奖 -> F3 當日行程】点击【全部領取】...")
+                claim_btn = next((t for t in targets if "全部領取" in t.text or "全部领取" in t.text), None)
+                if claim_btn is not None:
+                    self.ctx.input.click_target(claim_btn, delay_after=1.4, label="【F3】全部領取")
+                else:
+                    self.ctx.input.click_rel(0.190, 0.805, delay_after=1.4, label="【F3】全部領取")
                 return True
             self.ctx.input.send_key(win32con.VK_ESCAPE, delay_after=1.1, label="【F3】关闭當日行程")
             return True
@@ -902,8 +1161,12 @@ class DailyTaskRunner:
         if any(k in corpus for k in ("阿爾基亞", "阿尔基亚", "解鎖額外資料", "解锁额外资料")):
             if not self._claim_f2_done:
                 self._claim_f2_done = True
-                logger.info("【日常领奖 -> F2 通行證】点击下方【全部領取】...")
-                self.ctx.input.click_rel(0.634, 0.880, delay_after=1.4, label="【F2】全部領取")
+                logger.info("【日常领奖 -> F2 通行證】点击【全部領取】...")
+                claim_btn = next((t for t in targets if "全部領取" in t.text or "全部领取" in t.text), None)
+                if claim_btn is not None:
+                    self.ctx.input.click_target(claim_btn, delay_after=1.4, label="【F2】全部領取")
+                else:
+                    self.ctx.input.click_rel(0.634, 0.880, delay_after=1.4, label="【F2】全部領取")
                 return True
             self.ctx.input.send_key(win32con.VK_ESCAPE, delay_after=1.1, label="【F2】关闭通行證")
             self._advance_to_next_enabled_phase()
@@ -932,5 +1195,5 @@ class DailyTaskRunner:
         if any(k in corpus for k in ("收集記憶碎片", "重新開始", "重新开始")):
             self.ctx.input.click_rel(0.880, 0.875, delay_after=1.8, label="【领奖】退出结算")
         else:
-            self.ctx.input.click_rel(0.900, 0.095, delay_after=1.5, label="【领奖】返回大厅")
+            self._exit_to_lobby("【日常领奖】")
         return True
