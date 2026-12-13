@@ -7,6 +7,7 @@
   "classes": [
     "BATTLE",
     "CAMP_SHOP",
+    "CODEX_SELECT",
     "CUTSCENE_DIALOG",
     "EPIPHANY_CARDS",
     "EPIPHANY_HERO",
@@ -19,24 +20,25 @@
     "STAGE_MAP",
     "TREATMENT_CENTER"
   ],
-  "val_top1": 0.746,
+  "val_top1": 0.9231,
   "pt_agree": 1.0,
   "per_class_acc": {
-    "BATTLE": "8/12",
-    "CAMP_SHOP": "7/9",
-    "CUTSCENE_DIALOG": "0/1",
-    "EPIPHANY_CARDS": "5/7",
-    "EPIPHANY_HERO": "1/2",
-    "EQUIP_ASSIGN": "6/7",
-    "EVENT_CHOICE": "3/6",
+    "BATTLE": "10/13",
+    "CAMP_SHOP": "12/12",
+    "CODEX_SELECT": "0/1",
+    "CUTSCENE_DIALOG": "1/1",
+    "EPIPHANY_CARDS": "17/18",
+    "EPIPHANY_HERO": "1/1",
+    "EQUIP_ASSIGN": "13/13",
+    "EVENT_CHOICE": "9/10",
     "GALAXY_DISASTER": "1/1",
     "HOME_LOBBY": "1/1",
-    "ROGUELIKE_MAP": "3/4",
-    "SETTLEMENT_LOOT": "5/6",
+    "ROGUELIKE_MAP": "5/6",
+    "SETTLEMENT_LOOT": "19/20",
     "STAGE_MAP": "6/6",
     "TREATMENT_CENTER": "1/1"
   },
-  "num_train": 244,
-  "num_val": 63,
-  "size_bytes": 6542576
+  "num_train": 417,
+  "num_val": 104,
+  "size_bytes": 6573300
 }
