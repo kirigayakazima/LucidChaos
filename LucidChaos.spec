@@ -6,6 +6,9 @@ datas = [
     ('lucid_chaos/config.json', 'lucid_chaos'),
     ('lucid_chaos/rl/weights', 'lucid_chaos/rl/weights'),
     ('lucid_chaos/vision/weights', 'lucid_chaos/vision/weights'),
+    # 冻结态 advisor 优先加载 data/rl_macro_v4.npz (A/B 最优档); data 目录整体 135MB 不进包, 只带 v4
+    ('lucid_chaos/data/rl_macro_v4.npz', 'lucid_chaos/data'),
+    ('lucid_chaos/data/rl_macro_v4.json', 'lucid_chaos/data'),
 ]
 binaries = []
 hiddenimports = [
@@ -26,12 +29,20 @@ hiddenimports = [
     'lucid_chaos.core.stuck_guard',
     'lucid_chaos.core.overlay',
     'lucid_chaos.core.yolo_vision',
+    'lucid_chaos.core.vision_service',
+    'lucid_chaos.core.keys',
+    'lucid_chaos.core.template_bank',
+    'lucid_chaos.core.frame',
+    'lucid_chaos.core.stage_detector',
+    'lucid_chaos.core.log_rotator',
     'lucid_chaos.core.sample_logger',
     'lucid_chaos.core.knowledge_collector',
     'lucid_chaos.core.fixture_collector',
     'lucid_chaos.logic',
     'lucid_chaos.logic.node_engine',
     'lucid_chaos.logic.battle_manager',
+    'lucid_chaos.logic.combat_planner',
+    'lucid_chaos.logic.target_manager',
     'lucid_chaos.logic.path_planner',
     'lucid_chaos.logic.story_pusher',
     'lucid_chaos.logic.daily_runner',
@@ -45,6 +56,7 @@ hiddenimports = [
     'lucid_chaos.rl.run_state',
     'lucid_chaos.rl.chaos_macro_env',
     'lucid_chaos.rl.macro_advisor',
+    'lucid_chaos.rl.ppo_agent',
     'lucid_chaos.router',
     'lucid_chaos.router.router',
     'lucid_chaos.router.scene_types',
