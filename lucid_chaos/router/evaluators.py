@@ -103,11 +103,29 @@ class SceneEvaluators:
         if any(w in text_corpus for w in ["夢境模式", "梦境模式", "治療中心", "治疗中心", "消除記憶", "消除记忆", "德朗商店", "售罄", "售馨", "剩餘次", "剩余次", "移除卡牌", "F5"]):
             return 0.0, {"veto": "dream_treatment_or_shop_screen", "cyan_ratio": round(cyan_ratio, 4)}
 
+        # Veto: 页面切换时的纯白菱形斜切转场遮罩（如 大厅 -> 银河系灾害 载入瞬间）：
+        # 实测 20261208-183506 左侧纯白像素 24.17%、小地图模板分仅 0.595(<0.65)；真实选路图左侧纯白 <= 2.89%
+        crop_left = img_bgr[:int(0.85 * h), :int(0.30 * w)]
+        if crop_left.size > 0 and best_map < 0.65:
+            hsv_l = cv2.cvtColor(crop_left, cv2.COLOR_BGR2HSV)
+            white_l = float(np.count_nonzero(cv2.inRange(hsv_l, np.array([0, 0, 230]), np.array([180, 28, 255])))) / float(crop_left.shape[0] * crop_left.shape[1])
+            if white_l >= 0.12:
+                return 0.0, {"veto": "white_diamond_transition_wipe", "white_left": round(white_l, 4)}
+
         # 反否决（形状）：右上角那条**橙色 XP/进度条**是关卡奖励结算界面的形状特征，
         # 有它就绝不可能是肉鸽选路（实测只有结算界面有，选路图 0 条）。
         # 这是"青发角色把青色判据骗了"那次的纵深防御。
         if find_horizontal_bars(img_bgr, "orange", region=(0.55, 0.08, 1.0, 0.30)):
             return 0.0, {"veto": "settlement_xp_bar", "cyan_ratio": round(cyan_ratio, 4)}
+
+        corpus = " ".join((getattr(t, "text", "") or "") for t in (ocr_targets or []))
+        if any(
+            k in corpus for k in (
+                "銀河系災害", "银河系灾害", "銀河系害", "雪上凝結", "雪上凝结",
+                "故事", "戰鬥任務", "战斗任务", "方舟都市", "模擬", "配置隊伍",
+            )
+        ):
+            return 0.0, {"veto": "outer_menu_title", "cyan_ratio": round(cyan_ratio, 4)}
 
         # 反否决（文字）：**底部中央出现"交互提示框"字样** -> 这是局内交互场景，不是选路图。
         # 真机踩坑：蘑菇森林的青色环境光让暗青占比到 4.71%（>=3%），于是这里拿到 65 分，
@@ -153,9 +171,11 @@ class SceneEvaluators:
         # 关键字表（真机补充）：`事件/觸發/触发/互動/互动` 是**局内交互提示框**最常见的词。
         # 踩坑记录：`觸發【費洛蒙孢子】事件` 被 OCR 拆成 `【洛蒙孢子】`/`】事件` —— 关键字里没有"事件"
         # 就只剩"≥2 个文本块"的弱判据(45分)，于是跟"肉鸽选路"(65) 打平 -> 被路径规划器抢走 -> 点空地。
-        choice_words = ["分享", "資訊", "资讯", "靈光", "灵光", "裝備", "装备", "搜索", "前進", "前进",
+        choice_words = ["分享", "資訊", "资讯", "靈光", "灵光", "裝備", "装备", "得装備", "得裝備", "搜索", "前進", "前进",
                         "選擇", "选择", "調查", "调查", "無視", "无视",
-                        "事件", "觸發", "触发", "互動", "互动", "搜查", "查看", "拾取", "採集", "采集"]
+                        "事件", "觸發", "触发", "互動", "互动", "搜查", "查看", "拾取", "採集", "采集",
+                        "航點", "航点", "用航點", "啟用", "启用",
+                        "信用點", "信用点", "中立", "怪物", "減少", "减少", "獻上", "献上", "銘記", "铭記", "铭记", "洗清", "最大HP"]
         has_choice_text = any(k in t.text for t in choice_targets for k in choice_words)
         if choice_targets and has_choice_text:
             score += 75.0
@@ -212,7 +232,11 @@ class SceneEvaluators:
             return 0.0, {"veto": "settings_dialog"}
 
         hand_edge = edge_density(img_bgr, (0.15, 0.70, 0.78, 0.97))
-        if hand_edge >= 0.08:
+        has_battle_hud = (
+            any(k in text_corpus for k in ("EP", "回合", "TURN", "連鎖結晶", "连锁结晶", "結束這回合", "结束这回合", "可用的卡牌"))
+            or bool(re.search(r"\d+/10|/10", text_corpus))
+        )
+        if hand_edge >= 0.08 and (has_battle_hud or not has_choice_text):
             return 0.0, {"veto": "battle_hand_row", "hand_edge": round(hand_edge, 4),
                          "choice_count": len(choice_targets)}
 
@@ -334,6 +358,29 @@ class SceneEvaluators:
         det: Dict[str, Any] = {}
         h, w = img_bgr.shape[:2]
 
+        # 否决：装备二选一 / 装备分配界面含【提煉】【獨特卡牌平均費用】及装备说明里的「回合」字样，绝不能误判战斗中！
+        refine_crop = img_bgr[int(0.88 * h):int(0.95 * h), int(0.58 * w):int(0.77 * w)]
+        refine_hsv = cv2.cvtColor(refine_crop, cv2.COLOR_BGR2HSV) if refine_crop.size > 0 else None
+        pink_px = (
+            int(np.count_nonzero(cv2.inRange(refine_hsv, np.array([150, 70, 100]), np.array([180, 255, 255]))))
+            if refine_hsv is not None
+            else 0
+        )
+        has_refine_hsv = (pink_px >= 25000)
+        if has_refine_hsv or any(k in text_corpus for k in ("提煉", "提炼", "提烦", "提練", "獨特卡牌平均", "独特卡牌平均", "請選擇裝備", "请选择装备", "請選擇戰鬥員", "请选择战斗员")):
+            return 0.0, {'veto': 'equip_refine_screen'}
+
+        # 否决：航点/事件交互框（背景雪地裂纹会让 hand_edge>=0.08，且右上 R 亮着，但无 EP/回合/手牌计数）
+        if any(k in text_corpus for k in ("航點", "航点", "用航點", "啟用航點", "启用航点")) and not (
+            any(k in text_corpus for k in ("EP", "回合", "TURN", "連鎖結晶", "连锁结晶", "結束這回合", "结束这回合"))
+            or bool(re.search(r"\d+/10|/10", text_corpus))
+        ):
+            return 0.0, {'veto': 'waypoint_event_screen'}
+
+        # 否决：探索结果 / 战斗失败结算（探索結果 / 戰鬥失敗 / 信號消失 / 無新發現）
+        if any(k in text_corpus for k in ("探索結果", "探索结果", "戰鬥失敗", "战斗失败", "信號消失", "信号消失", "無新發現", "无新发现")):
+            return 0.0, {'veto': 'exploration_result_settlement'}
+
         # Feature 0（形状优先，主人定的原则）：**底部手牌成排 -> 边缘密度极高**。
         # 这是战斗界面最可靠的判据，因为它的文字根本不可靠：
         # 实测那一帧 OCR 把血量读成 `19431984`、地名读成 `劍之樂園`，
@@ -400,19 +447,48 @@ class SceneEvaluators:
             det['has_combat_keys'] = True
 
         # Ambience HUD (HP bar at top-left and pause button at top-right) also exist during exploration.
-        # Without actual combat evidence (hand cards >= 0.08, or EP/TURN/連鎖結晶, or boss bar), cap score at 45.0.
-        has_real_combat_evidence = (
-            hand_edge >= 0.08 or
-            boss_pink >= 0.07 or
-            any(k in text_corpus for k in ["EP", "回合", "TURN", "連鎖結晶", "连锁结晶", "結束這回合", "结束这回合", "可用的卡牌", "在手牌中", "不使用它們", "不使用它们"]) or
-            combat_keys or deck_match
+        # Campfire sunset brick walls hit boss_pink >= 0.30 (up to 0.66) + top-right R key even when rest-fade hides labels.
+        # Require hand card density, deck counter, or battle text so fade-in camp frames stay capped <= 45.0.
+        has_combat_text = any(
+            k in text_corpus for k in [
+                "EP", "回合", "TURN", "連鎖結晶", "连锁结晶",
+                "結束這回合", "结束这回合", "可用的卡牌", "在手牌中", "不使用它們", "不使用它们",
+            ]
         )
-        if not has_real_combat_evidence:
+        has_ek_key = any(
+            getattr(t, 'text', '').strip() in ("E", "K")
+            and (getattr(t, 'center_rel', (0, 0))[0] >= 0.80 or getattr(t, 'center_rel', (0, 0))[1] >= 0.80)
+            for t in ocr_targets
+        )
+        has_real_combat_evidence = (
+            hand_edge >= 0.07
+            or deck_match
+            or has_combat_text
+            or (has_ek_key and hand_edge >= 0.05)
+        )
+        if boss_pink >= 0.30 and hand_edge < 0.06:
+            score = min(score, 35.0)
+        elif not has_real_combat_evidence:
             score = min(score, 45.0)
 
-        # Veto: Settlement screen
-        if any(k in text_corpus for k in ["戰鬥結束", "战斗结束", "獲得分數", "获得分数", "VICTORY"]):
-            score -= 70.0
+        # Veto: Settlement screen (including post-battle ENTER ▷ 結算 summary where 戰鬥\n結束 is vertical-split as left-edge 結束/结束)
+        has_bottom_settle = any(
+            any(k in (getattr(t, 'text', '') or '') for k in ["結算", "结算"])
+            and getattr(t, 'center_rel', (0, 0))[0] >= 0.78
+            and getattr(t, 'center_rel', (0, 0))[1] >= 0.82
+            for t in (ocr_targets or [])
+        )
+        has_left_end = any(
+            any(k in (getattr(t, 'text', '') or '') for k in ["結束", "结束"])
+            and getattr(t, 'center_rel', (0, 0))[0] <= 0.10
+            and 0.35 <= getattr(t, 'center_rel', (0, 0))[1] <= 0.65
+            for t in (ocr_targets or [])
+        )
+        if any(k in text_corpus for k in [
+            "戰鬥結束", "战斗结束", "獲得分數", "获得分数", "VICTORY",
+            "未顯現的靈光", "未显现的灵光", "未无現的靈光", "信用點數", "信用点数", "信用點数",
+        ]) or (has_bottom_settle and (not has_real_combat_evidence or has_left_end or "信用" in text_corpus or "復製" in text_corpus or "複製" in text_corpus)):
+            return 0.0, {"veto": "settlement_screen"}
 
         # Veto: 卡牌选择/奖励界面。这类界面的 OCR 噪声里常含 "EPENFT" 之类，
         # 会被上面的 "EP" 子串命中而误判成战斗中（实测「卡牌獎勵」界面因此拿到 60 分，
@@ -458,6 +534,9 @@ class SceneEvaluators:
             ) or (
                 any(k in text_corpus for k in ["冥想", "訓練", "訓鍊"])
                 and any(k in text_corpus for k in ["免費", "免费", "休息", "体息", "安全區域", "安全区", "德朗商店"])
+            ) or (
+                any(k in text_corpus for k in ["無法使用", "无法使用"])
+                and any(k in text_corpus for k in ["免費", "免费"])
             )
         ):
             return 0.0, {"veto": "camp_shop_safe_area"}
@@ -477,6 +556,9 @@ class SceneEvaluators:
         ) or (
             any(k in text_corpus for k in ["休息", "体息"])
             and any(k in text_corpus for k in ["無法使用", "无法使用", "訓練", "訓鍊", "训练", "冥想"])
+        ) or (
+            any(k in text_corpus for k in ["無法使用", "无法使用"])
+            and any(k in text_corpus for k in ["免費", "免费"])
         ):
             score += 90.0
         elif any(k in text_corpus for k in ["HP恢復", "HP恢复", "壓力恢復", "压力恢复"]) and any(k in text_corpus for k in ["確認", "确认", "取消"]):
@@ -711,7 +793,11 @@ class SceneEvaluators:
             score += 20.0 if bars else 50.0     # 有 XP 条时按钮是辅证；没有时仍按原来的强证据
 
         # Feature 2: Settlement keywords
-        if any(k in text_corpus for k in ["戰鬥結束", "战斗结束", "獲得分數", "获得分数", "勝利", "胜利", "VICTORY", "信用點", "信用点"]):
+        if any(k in text_corpus for k in [
+            "戰鬥結束", "战斗结束", "獲得分數", "获得分数", "勝利", "胜利", "VICTORY",
+            "信用點", "信用点", "結算", "结算", "未顯現的靈光", "未显现的灵光", "未无現的靈光",
+            "復製卡牌", "複製卡牌", "复制卡牌",
+        ]):
             score += 50.0
         elif any(k in text_corpus for k in ["獲得", "获得", "確認", "确认", "確定", "确定"]) and score >= 40:
             score += 25.0
@@ -735,8 +821,18 @@ class SceneEvaluators:
         if any(k in text_corpus for k in ["配置隊伍", "配置队伍", "配置伍", "登場怪物", "登场怪物"]) and not any(k in text_corpus for k in ["戰鬥結束", "战斗结束", "VICTORY", "勝利", "胜利"]):
             return 0.0, {"veto": "team_config_screen"}
 
-        # Veto 5: 开局神之祝福 / 局内事件选项（选项描述含「信用點」+ 紫色选项框，绝非战后结算）
-        if any(k in text_corpus for k in ["祝福", "靈光一閃", "靈光一闪", "靈光一罔", "灵光一闪", "移除1張", "移除2張", "移除1张", "移除2张", "對祝福表示", "選擇痛苦", "選摆痛苦"]):
+        # Veto 5: 开局神之祝福 / 命运三选一 / 局内事件选项（选项描述含「信用點」+ 紫色选项框，绝非战后结算）
+        # 注意：战后结算摘要右上列表自带「未顯現的靈光一閃」，含「靈光一閃」子串，若已有结算/未显现/复制卡牌标记绝不能误杀！
+        is_post_battle_summary = any(
+            k in text_corpus for k in ["結算", "结算", "戰鬥結束", "战斗结束", "未顯現", "未显现", "未无現", "復製卡牌", "複製卡牌", "复制卡牌", "探索度分數"]
+        )
+        if not is_post_battle_summary and any(k in text_corpus for k in [
+            "祝福", "靈光一閃", "靈光一闪", "靈光一罔", "灵光一闪",
+            "移除1張", "移除2張", "移除1张", "移除2张", "對祝福表示", "選擇痛苦", "選摆痛苦",
+            "獻上讚美", "献上讚美", "献上讀美", "銘記教誨", "銘記教", "铭記教", "铭记教",
+            "獻上肉身", "献上肉身", "洗清罪刑", "温和的面容", "溫和的面容", "看穿真實", "看穿真实",
+            "最大HP", "怪物的HP", "隨機中立", "随机中立",
+        ]):
             return 0.0, {"veto": "blessing_or_event_screen"}
 
         return max(0.0, min(100.0, score)), det

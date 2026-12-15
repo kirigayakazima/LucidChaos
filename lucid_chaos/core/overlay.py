@@ -72,6 +72,12 @@ class ScreenOverlay:
                 GWL_EXSTYLE,
                 style | WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE
             )
+            # Exclude overlay window from screen capture so Advisor HUD text never triggers OCR self-feedback
+            self._capture_excluded = False
+            try:
+                self._capture_excluded = bool(user32.SetWindowDisplayAffinity(hwnd, 0x00000011))
+            except Exception:
+                self._capture_excluded = False
 
             self.clear_timer = None
             self.current_badge = None
@@ -93,6 +99,8 @@ class ScreenOverlay:
                 cmd, args = self.cmd_queue.get_nowait()
                 if cmd == "draw":
                     self._do_draw(*args)
+                elif cmd == "advisor":
+                    self._do_draw_advisor(*args)
                 elif cmd == "set_badge":
                     self._do_set_badge(*args)
                 elif cmd == "clear":
@@ -129,6 +137,58 @@ class ScreenOverlay:
 
     def _do_clear(self):
         self.canvas.delete("all")
+
+    def _do_draw_advisor(self, title: str, lines: List[str], card_markers: List[Dict[str, Any]], duration: float):
+        """Render capture-excluded tactical Advisor panel and numbered hand-card badges."""
+        self.canvas.delete("all")
+        cw = max(800, int(self.root.winfo_width() or 1280))
+        ch = max(450, int(self.root.winfo_height() or 720))
+
+        # Colored target boxes around top recommended hand cards (safe even without capture exclusion)
+        for m in (card_markers or []):
+            rank = int(m.get("rank", 1))
+            rx = float(m.get("rx", 0.5))
+            ry = float(m.get("ry", 0.78))
+            color = m.get("color", "#FFD740")
+            cx = int(rx * cw)
+            cy = int(ry * ch)
+            bx1, by1, bx2, by2 = cx - 44, cy - 64, cx + 44, cy + 64
+            self.canvas.create_rectangle(bx1, by1, bx2, by2, outline=color, width=3 if rank <= 2 else 2)
+            if getattr(self, "_capture_excluded", False):
+                r = 14
+                badge_y = by1 - 18
+                self.canvas.create_oval(cx - r, badge_y - r, cx + r, badge_y + r, fill="#101820", outline=color, width=2)
+                self.canvas.create_text(cx, badge_y, text=str(rank), fill=color, font=("Microsoft YaHei UI", 11, "bold"))
+                lbl = (m.get("role") or m.get("label") or "")[:6]
+                if lbl:
+                    self.canvas.create_text(cx, badge_y - 20, text=lbl, fill="#FFFFFF", font=("Microsoft YaHei UI", 9, "bold"))
+
+        if getattr(self, "_capture_excluded", False):
+            panel_x, panel_y = 28, int(0.11 * ch)
+            panel_w = min(640, int(0.46 * cw))
+            row_count = 1 + min(4, len(lines or []))
+            panel_h = 26 + row_count * 24
+            self.canvas.create_rectangle(
+                panel_x, panel_y, panel_x + panel_w, panel_y + panel_h,
+                fill="#11161D", outline="#40C4FF", width=2, stipple="gray75",
+            )
+            self.canvas.create_text(
+                panel_x + 12, panel_y + 16, anchor="w", text=title,
+                fill="#FFD740", font=("Microsoft YaHei UI", 11, "bold"),
+            )
+            for idx, ln in enumerate((lines or [])[:4]):
+                self.canvas.create_text(
+                    panel_x + 12, panel_y + 42 + idx * 23, anchor="w", text=ln,
+                    fill="#E6EDF3", font=("Microsoft YaHei UI", 10),
+                )
+
+        if duration and duration > 0:
+            if self.clear_timer:
+                try:
+                    self.root.after_cancel(self.clear_timer)
+                except Exception:
+                    pass
+            self.clear_timer = self.root.after(int(duration * 1000), self._do_clear)
 
     def _do_draw(self, boxes: List[Dict[str, Any]], duration: float):
         self.canvas.delete("all")
@@ -220,6 +280,13 @@ class ScreenOverlay:
             return
         self._sync_window_position()
         self.cmd_queue.put(("draw", (boxes, duration)))
+
+    def show_advisor_panel(self, title: str, lines: List[str], card_markers: List[Dict[str, Any]], duration: float = 3.0):
+        """Show tactical Boss-fight recommendations on the click-through overlay."""
+        if not self.running or not self.enabled:
+            return
+        self._sync_window_position()
+        self.cmd_queue.put(("advisor", (title, list(lines or []), list(card_markers or []), duration)))
 
     def show_target(self, 
                     bbox: Tuple[int, int, int, int], 

@@ -12,6 +12,7 @@ __pycache__/
 env/
 venv/
 .venv/
+.venv_train/
 build/
 dist/
 
@@ -41,3 +42,7 @@ Desktop.ini
 
 # Runtime collected decision samples & deduplicated node gallery
 lucid_chaos/data/
+
+# Local YOLO training runs & Windows nul device file
+runs/
+nul

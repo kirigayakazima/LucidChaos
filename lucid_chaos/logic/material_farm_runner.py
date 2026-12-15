@@ -22,7 +22,10 @@ from .battle_manager import BattleManager
 from .daily_runner import (
     PREP_STAMINA_PLUS_POS,
     SIM_CATEGORIES,
+    TOP_BACK_POS,
+    TOP_HOME_POS,
     adjust_prep_efficiency_and_enter,
+    classify_outer_scene,
     dismiss_stamina_refill_modal,
     handle_stamina_refill_modal,
     is_sim_battle,
@@ -67,6 +70,9 @@ class MaterialFarmRunner:
         self._settled_current_run = False
         self._refill_exhausted = False
         self._refill_select_attempts = 0
+        self._in_sim_battle = False
+        self._battle_last_seen_ts = 0.0
+        self.last_scene_tag = "MAT_INIT"
 
     def step(self, game_state=None) -> bool:
         if self.is_finished:
@@ -84,6 +90,7 @@ class MaterialFarmRunner:
         targets = list(frame.targets)
         texts = [t.text for t in targets]
         corpus = " ".join(texts)
+        self.last_scene_tag = classify_outer_scene(corpus, targets, game_state=game_state)
 
         # 0. Safety modals: settings guard + strict crystal-refill prohibition
         if any(w in corpus for w in ("圖像設定", "图像设定", "解析度", "全螢幕")):
@@ -132,12 +139,15 @@ class MaterialFarmRunner:
 
         if is_sim_battle(targets, corpus, game_state=game_state) and not is_sim_settlement(corpus):
             self._settled_current_run = False
+            self._in_sim_battle = True
+            self._battle_last_seen_ts = time.time()
             self.battle_mgr.play_round(gs, raw_img=img)
             time.sleep(1.2)
             return True
 
         # 2. Battle settlement screen
         if is_sim_settlement(corpus):
+            self._in_sim_battle = False
             stam = parse_stamina(texts)
             cur_stam = stam[0] if stam else 0
             max_stam = stam[1] if stam else 245
@@ -177,6 +187,8 @@ class MaterialFarmRunner:
             remaining_runs = (self.max_runs - self._runs_done) if self.max_runs > 0 else 999
             if cur_stam >= self._last_efficiency * self.cost and remaining_runs >= self._last_efficiency:
                 self._settled_current_run = False
+                self._in_sim_battle = True
+                self._battle_last_seen_ts = time.time()
                 logger.info(f"【刷材料】体力充足 ({cur_stam}/{max_stam})，点击【重新開始】继续刷取...")
                 self.ctx.input.click_rel(0.660, 0.875, delay_after=2.2, label="【刷材料】重新開始")
                 return True
@@ -189,9 +201,10 @@ class MaterialFarmRunner:
         # 3. Prep screen (配置隊伍 + 進入)
         if any(k in corpus for k in ("配置隊伍", "配置隧伍", "配置伍", "配置队伍")):
             self._settled_current_run = False
+            self._in_sim_battle = False
             if self.stage_cfg and not prep_stage_matches(targets, self.cat_key, self.stage_cfg):
                 logger.warning(f"【刷材料】当前备战关卡与设定【{self.stage_cfg['name']}】不符，点击返回重选...")
-                self.ctx.input.click_rel(0.045, 0.093, delay_after=1.4, label="【刷材料】返回重选副本")
+                self.ctx.input.click_rel(*TOP_BACK_POS, delay_after=1.4, label="【刷材料】返回重选副本")
                 return True
             if self.max_runs > 0 and self._runs_done >= self.max_runs:
                 logger.info(f"【刷材料】已完成设定次数 ({self._runs_done}/{self.max_runs})，安全停止。")
@@ -226,23 +239,28 @@ class MaterialFarmRunner:
                 return True
             if action == "entered":
                 self._last_efficiency = max(1, eff_used)
+                self._in_sim_battle = True
+                self._battle_last_seen_ts = time.time()
             return True
 
         # 4. 戰鬥訓練 stage list (left category + right scrollable cards)
         if any(k in corpus for k in ("内容介绍", "內容介紹", "記憶碎片", "潛力", "潜力", "成長", "成长")) and any(
             k in corpus for k in ("20", "30", "60")
         ):
+            self._in_sim_battle = False
             select_sim_training_stage(self.ctx, targets, self.cat_key, self.cat, self.stage_cfg, log_prefix="【刷材料】")
             return True
 
         # 5. 模擬 hub (戰鬥訓練 / 超空間的流域 / 哀嚎螺旋塔)
         if any(k in corpus for k in ("戰鬥訓練", "战斗训练", "超空間的流域", "哀嚎螺旋塔", "哀濠螺旋塔")):
+            self._in_sim_battle = False
             logger.info("【刷材料】进入模擬第 1 项【戰鬥訓練】...")
             self.ctx.input.click_rel(0.145, 0.550, delay_after=1.6, label="【刷材料】戰鬥訓練")
             return True
 
         # 6. Lobby
         if "方舟都市" in corpus and any(k in corpus for k in ("卡厄思", "模擬", "模凝", "救援", "故事")):
+            self._in_sim_battle = False
             stam = parse_stamina(texts)
             if stam is not None and stam[0] < self.cost and (not self.auto_refill_stamina or self._refill_exhausted):
                 logger.info(f"【刷材料】大厅检测到体力 {stam[0]}/{stam[1]} < {self.cost}，直接安全停止。")
@@ -257,6 +275,12 @@ class MaterialFarmRunner:
             self.ctx.input.click_rel(0.50, 0.50, delay_after=0.8)
             return True
 
+        # Battle animation / wave transition guard: never click Home mid-combat
+        if self._in_sim_battle and (time.time() - self._battle_last_seen_ts) < 25.0:
+            logger.info("【刷材料】模拟战动画/切波过渡中，等待战斗界面稳定（禁止中途返回主页）...")
+            time.sleep(0.8)
+            return True
+
         # Fallback: return to lobby via top-right Home icon
-        self.ctx.input.click_rel(0.900, 0.095, delay_after=1.6, label="【刷材料】返回主页")
+        self.ctx.input.click_rel(*TOP_HOME_POS, delay_after=1.6, label="【刷材料】返回主页")
         return True

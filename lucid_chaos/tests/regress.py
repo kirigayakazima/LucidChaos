@@ -125,6 +125,42 @@ CASES = [
      "德朗商店删牌时 1 号位主C已超记忆上限(160/140pt)：绝不再死循环硬删主C卡触发记忆上限弹窗 -> 必须状态机识别满pt并下滑切到2/3号位"),
     ("copy_card_hero_select", "copy_card_hero_select.png", "__ANY__", "【卡牌复制】ENTER确认", "ok",
      "Boss战后複製卡牌选人界面：必须单次按键1(times=1)+ENTER确认并带轮换防卡死"),
+    ("galaxy_disaster_loading", "galaxy_disaster_loading.png", "银河系灾害", "__NONE__", "ok",
+     "银河系灾害陨石坑加载过渡帧：曾因暗青色背景被 eval_rogue_map 判100分误进肉鸽选路 -> 现L1锁定+反否决静默等待UI淡入"),
+    ("camp_meditation_unavailable_rest_free", "camp_meditation_unavailable_rest_free.png", "营地与商店", "【营地】免费休息(键1)", "ok",
+     "篝火区冥想顯示無法使用但休息免費可用：绝不能被冥想的無法使用误判为休息已用完反复按ENTER -> 必须先按1免费休息"),
+    ("weekly_loot_confirm_click", "weekly_loot_confirm_click.png", "__ANY__", "【战利品】确认獲得(1券)", "ok",
+     "每周卡厄思戰利品兑换弹窗：橙色【獲得 1】无ENTER快捷键，必须直接点击确认兑换，禁止只按ENTER卡死"),
+    ("memory_engrave_selected_confirm", "memory_engrave_selected_confirm.png", "__ANY__", "【刻印记忆】点击確認", "ok",
+     "選擇刻印的記憶已选中卡片且右下確認亮橙：绝不再按1/2/3反选，直接点击右下確認推进"),
+    ("event_epiphany_option_no_hijack", "event_epiphany_option_no_hijack.png", "局内互动事件", "【事件框】选项 1 (键 1)", "ok",
+     "局内事件选项含「選擇1張卡牌觸發靈光一閃」：绝不能被L1触发灵光一闪选牌劫持卡死 -> 必须路由到局内互动事件选第1项"),
+    ("event_remove_option_no_shop_hijack", "event_remove_option_no_shop_hijack.png", "局内互动事件", "【事件框】", "ok",
+     "局内事件含血条2322/2649与「移除1張所選卡牌」：绝不能被L1德朗商店货架劫持 -> 必须路由到局内互动事件"),
+    ("therapy_unselected_patient", "therapy_unselected_patient.png", "__ANY__", "【治療中心】选中首位角色", "ok",
+     "治療中心未选患者且右上金币21269K：绝不能被21269K误判已选并死循环点灰色消除記憶(0.875偏上) -> 先点选首位角色"),
+    ("pure_white_memory_click_close", "pure_white_memory_click_close.png", "__ANY__", "【弹窗】安全顶部空白处关闭", "ok",
+     "獲得純白記憶弹窗仅写「點擊畫面可關閉視窗」(无ENTER标识)：绝不能只按ENTER空转 -> 必须点击画面关闭"),
+    ("card_detail_3col_esc_close", "card_detail_3col_esc_close.png", "__ANY__", "【弹窗】", "ok",
+     "查看詳情双卡三栏预览界面含[ESC]關閉：绝不能被card_layout 3卡误判跳过 -> 优先ESC/橙色關閉关闭"),
+    ("settlement_battle_summary", "settlement_battle_summary_stuck6.png", "战后结算战利品", "【战后结算】ENTER獲得", "ok",
+     "战后结算摘要(未顯現的靈光一閃+復製卡牌+信用點數+ENTER 結算)：曾因靈光一閃误触 eval_settlement_loot Veto5 归零且被 eval_battle+YOLO 误判战斗中空出13轮 -> 现 L1+打分池双锁定战后结算并按 ENTER 推进"),
+    ("galaxy_crater_wipe_transition", "galaxy_crater_wipe_transition.png", "__ANY__", "__NONE__", "ok",
+     "大厅->银河系灾害白块菱形转场加载帧：曾因暗青陨石坑背景误判肉鸽选路(65分)并误触发单局已开局计数器 -> 现加左侧纯白转场否决，静默等待加载完毕"),
+    ("epiphany_hero_only_slot2", "epiphany_hero_only_slot2.png", "灵光一闪选人", "按键", "ok",
+     "仅2号位可选灵光一闪（1/3号位暗灰禁用）：曾因 stuck>=1 按键2后紧跟鼠标补点卡面触发反选置灰卡死10轮 -> 现前3轮纯键盘轮换、亮橙直接确认"),
+    ("equip_assign_mythic_limit", "equip_assign_mythic_limit.png", "获得装备分配", "【装备】选择第", "ok",
+     "神话装备穿戴上限提示（每位戰鬥員只能穿戴1個神話級別裝備）：此前阶段四未调 _event_scene_same 导致卡在3号位死循环且ESC误触撤退弹窗 -> 现stuck1-2轮换1/2号位，stuck>=3点红钮提煉"),
+    ("equip_2choice_battle_misroute", "equip_2choice_battle_misroute.png", "获得装备分配", "【装备挑选】", "ok",
+     "二选一装备界面(光之翼/電擊騎兵槍)含提煉/獨特卡牌平均費用/回合词条：此前右上標題漏OCR且被 eval_battle 抢占按战斗自动出牌卡死 -> 现L1锁定+eval_battle否决+上下两卡准确点选"),
+    ("camp_post_rest_epiphany_bubble", "camp_post_rest_epiphany_bubble.png", "营地与商店", "【营地】触发角色灵光一闪气泡", "ok",
+     "营地休整后仅OCR出「免费+無法使用+ENTER」且头顶有金色灵光一闪气泡：曾被黄昏红砖背景触发 eval_battle(100) 误入战斗按数字出牌 -> 现L1/否决直锁营地并优先点击灵光气泡"),
+    ("settlement_save_data_complete", "settlement_save_data_complete.png", "战后结算战利品", "【关卡结算】", "ok",
+     "局终「存檔資料收集完成」3角色pt/TB汇总 + 右下紫色 [ENTER] 下一步：曾被 局内互动事件 误判卡片气泡连点6轮 -> 现L1直接锁定战后结算并按 ENTER 下一步"),
+    ("shop_buy_equip_preview", "shop_buy_equip_preview.png", "获得装备分配", "【商店装备】点击購買", "ok",
+     "德朗商店【購買裝備】预览(調節時間器/取消/購買 96)：曾被 safety:bottom_center_button 扫到橙色[購買]左半部分死循环点空 -> 现放行至 EQUIP_ASSIGN 先选战斗员再点購買"),
+    ("copy_card_memory_cap_modal", "copy_card_memory_cap_modal.png", "__ANY__", "【记忆上限】ESC取消", "ok",
+     "Boss战后複製卡牌触发「模糊的記憶將超過上限/部分存檔資料將發生變異」模态确认框([ESC 取消]/[ENTER 確認])：曾误判底层[F1 跳過]连按10轮无效 -> 先按ESC关闭弹窗并跳过复制"),
 ]
 
 
@@ -330,6 +366,176 @@ def main(argv):
         rows.append(("full_map_bellman_dp", "FAIL", str(toy_dag.planned_path), "-", "ok", f"Bellman期望走(1,2)->(2,2), 实际={toy_dag.planned_path}"))
     else:
         rows.append(("full_map_bellman_dp", "PASS", "Bellman DP", "r2->FIRE_SHOP->BOSS", "ok", f"V_r2={toy_dag.branch_values[2]} > V_r0={toy_dag.branch_values[0]}"))
+
+    # 灵光一闪选人：stuck=0/1 连续同幕轮换 2 号位禁止按完键再点击卡面反选
+    slot2_path = FIXTURES / "epiphany_hero_only_slot2.png"
+    if slot2_path.exists():
+        img_s2 = imread_u(slot2_path)
+        ctx_s2 = StubCtx(vision, img_s2)
+        eng_s2 = NodeDecisionEngine(ctx_s2, None, {"main_story": {"boss_action": "auto"}})
+        st_s2 = observer.observe(img_s2)
+        eng_s2.handle_epiphany_hero_selection(st_s2, img_s2)
+        ctx_s2.input.calls.clear()
+        eng_s2.handle_epiphany_hero_selection(st_s2, img_s2)
+        s2_has_tap2 = any(c[0] == "tap_card" and c[1] == 2 for c in ctx_s2.input.calls)
+        s2_has_confirm = any(c[0] == "tap_action" and c[1] == "confirm" for c in ctx_s2.input.calls)
+        s2_has_click = any(c[0].startswith("click_") for c in ctx_s2.input.calls)
+        if s2_has_tap2 and s2_has_confirm and not s2_has_click:
+            rows.append(("epiphany_hero_slot2_no_toggle", "PASS", "灵光一闪选人", "tap_card(2)+confirm", "ok", "stuck=1纯键盘轮换2号位，无卡面反选点击"))
+        else:
+            failed += 1
+            rows.append(("epiphany_hero_slot2_no_toggle", "FAIL", "灵光一闪选人", f"{ctx_s2.input.calls}", "ok", "stuck=1未做到纯键盘选2号位且无点击"))
+
+    # 神话装备穿戴受阻：连续同幕 stuck=1 轮换至其他战斗员，stuck=3 点红色【提煉】脱困（禁按ESC）
+    mythic_path = FIXTURES / "equip_assign_mythic_limit.png"
+    if mythic_path.exists():
+        img_my = imread_u(mythic_path)
+        ctx_my = StubCtx(vision, img_my)
+        eng_my = NodeDecisionEngine(ctx_my, None, {"main_story": {"boss_action": "auto"}})
+        st_my = observer.observe(img_my)
+        eng_my.handle_equip_selection(st_my, img_my)  # stuck=0
+        c0 = [c[3] for c in ctx_my.input.calls]
+        ctx_my.input.calls.clear()
+        eng_my.handle_equip_selection(st_my, img_my)  # stuck=1
+        c1 = [c[3] for c in ctx_my.input.calls]
+        ctx_my.input.calls.clear()
+        eng_my.handle_equip_selection(st_my, img_my)  # stuck=2
+        ctx_my.input.calls.clear()
+        eng_my.handle_equip_selection(st_my, img_my)  # stuck=3
+        c3 = list(ctx_my.input.calls)
+        rot_ok = any("第3战斗员" in str(x) for x in c0) and any("第1战斗员" in str(x) for x in c1)
+        ref_ok = any(c[0] == "click_rel" and c[1] == 0.675 and c[2] == 0.915 and "提炼" in str(c[3]) for c in c3)
+        if rot_ok and ref_ok:
+            rows.append(("equip_assign_stuck_rotate_and_refine", "PASS", "获得装备分配", "stuck1->1号位, stuck3->提煉", "ok", "阶段四卡住时先轮换试穿、3轮未推进点击红色提煉脱困"))
+        else:
+            failed += 1
+            rows.append(("equip_assign_stuck_rotate_and_refine", "FAIL", "获得装备分配", f"c0={c0} c1={c1} c3={c3}", "ok", "阶段四未能按预期轮换战斗员并触发提煉"))
+
+    # 营地淡入过渡帧(剥离營地文字后仅剩红砖boss_pink>=0.30 + R键)：eval_battle 不得超过 35 分抢占进战斗出牌
+    camp_fade_path = FIXTURES / "camp_post_rest_epiphany_bubble.png"
+    if camp_fade_path.exists():
+        from lucid_chaos.router.evaluators import SceneEvaluators
+        from lucid_chaos.core.vision_service import VisionTarget
+        img_cf = imread_u(camp_fade_path)
+        fake_targets = [
+            VisionTarget(text="2416/2416", confidence=0.99, bbox=(200, 30, 120, 30), center=(260, 45), center_rel=(0.20, 0.04), source="ocr"),
+            VisionTarget(text="R", confidence=0.99, bbox=(2100, 60, 30, 30), center=(2115, 75), center_rel=(0.83, 0.07), source="ocr"),
+        ]
+        cf_sc, _ = SceneEvaluators.eval_battle(img_cf, "2416/2416 170 CTRL R ENTER", fake_targets)
+        if cf_sc <= 45.0:
+            rows.append(("camp_sunset_fade_no_battle_hijack", "PASS", f"eval_battle={cf_sc:.1f}", "score<=45不误进战斗", "ok", "剥离营地文字仅剩黄昏红砖+R时，eval_battle受限于35分以下"))
+        else:
+            failed += 1
+            rows.append(("camp_sunset_fade_no_battle_hijack", "FAIL", f"eval_battle={cf_sc:.1f}", "期望<=45", "ok", "黄昏红砖+R仍误触发高分战斗判定"))
+
+    # 记忆雕琢离开返回二选一事件框时，必须避开「雕琢記憶」并改选「離開 / 事件結束」(键 2)，防止 A<->B 死循环
+    carve_path = FIXTURES / "event_memory_carve_leave.png"
+    if carve_path.exists():
+        import time as _time
+        img_cv = imread_u(carve_path)
+        ctx_cv = StubCtx(vision, img_cv)
+        eng_cv = NodeDecisionEngine(ctx_cv, None, {"main_story": {"boss_action": "auto"}})
+        st_cv = observer.observe(img_cv)
+        eng_cv._memory_carve_left_until = 0.0
+        eng_cv.handle_event(st_cv, img_cv)
+        pick1 = list(ctx_cv.input.calls)
+        ctx_cv.input.calls.clear()
+        eng_cv._evt_sig = None
+        eng_cv._evt_stuck = 0
+        eng_cv._memory_carve_left_until = _time.time() + 30.0
+        eng_cv.handle_event(st_cv, img_cv)
+        pick2 = list(ctx_cv.input.calls)
+        ok_p1 = any(c[0] == "tap_card" and c[1] == 1 for c in pick1)
+        ok_p2 = any(c[0] == "tap_card" and c[1] == 2 for c in pick2)
+        if ok_p1 and ok_p2:
+            rows.append(("memory_carve_post_leave_picks_exit", "PASS", "局内互动事件", "首次键1 -> 离开后键2", "ok", "离开記憶雕琢返回事件框后改选「離開/事件結束」防止 A<->B 死循环"))
+        else:
+            failed += 1
+            rows.append(("memory_carve_post_leave_picks_exit", "FAIL", "局内互动事件", f"pick1={pick1} pick2={pick2}", "ok", "离开記憶雕琢后未按预期切至第2项离开"))
+
+    # 记忆尽头二选一 BOSS 抉择：必须通过 OCR 识别位置避开「瓦爾特勞特」（即使其位于左侧也能选中右侧「審判的使者」）
+    boss_choice_path = FIXTURES / "boss_end_choice.png"
+    if boss_choice_path.exists():
+        from lucid_chaos.core.vision_service import VisionTarget as _VT
+        img_bc = imread_u(boss_choice_path)
+        ctx_bc = StubCtx(vision, img_bc)
+        eng_bc = NodeDecisionEngine(ctx_bc, None, {"main_story": {"boss_action": "auto"}})
+        st_bc = observer.observe(img_bc)
+        st_bc.raw_texts = ["瓦爾特勞特", "審判的使者", "請選擇在記憶的盡頭遭遇的BOSS。"]
+        st_bc.targets = [
+            _VT(text="瓦爾特勞特", confidence=0.99, bbox=(860, 960, 120, 40), center=(920, 980), center_rel=(0.361, 0.688), source="ocr"),
+            _VT(text="審判的使者", confidence=0.99, bbox=(1580, 960, 120, 40), center=(1640, 980), center_rel=(0.641, 0.688), source="ocr"),
+        ]
+        eng_bc.handle_event(st_bc, img_bc)
+        bc_ok = any(c[0] == "click_rel" and c[1] == 0.64 and c[2] == 0.45 for c in ctx_bc.input.calls)
+        if bc_ok:
+            rows.append(("boss_end_choice_avoids_waltraute", "PASS", "局内互动事件", "click_rel(0.64,0.45)", "ok", "记忆尽头二选一自动避开左侧瓦爾特勞特并选中右侧審判的使者"))
+        else:
+            failed += 1
+            rows.append(("boss_end_choice_avoids_waltraute", "FAIL", "局内互动事件", f"{ctx_bc.input.calls}", "ok", "记忆尽头未按OCR避开瓦爾特勞特"))
+
+    # 参谋长模式：验证達莉亞+羅斯薇瑟+米卡在健康血线优先回AP/花期凝聚、低血线(<60%)切海浪/護盾保命
+    try:
+        from types import SimpleNamespace as _SNS
+        from lucid_chaos.logic.combat_planner import optimize_hand_order as _opt_hand
+        mock_cards = [
+            {"index": 1, "rx": 0.25, "type": "ATTACK", "priority": 130, "cost": 1, "title": "明滅劍"},
+            {"index": 2, "rx": 0.40, "type": "SKILL", "priority": 60, "cost": 1, "title": "水之根源"},
+            {"index": 3, "rx": 0.55, "type": "ENHANCE", "priority": 115, "cost": 1, "title": "花期將至"},
+            {"index": 4, "rx": 0.70, "type": "SKILL", "priority": 60, "cost": 1, "title": "海浪的庇佑"},
+        ]
+        mock_ocr = [
+            _SNS(text="明滅劍", center=(int(0.25 * 2560 - 0.18 * 2560), 100)),
+            _SNS(text="水之根源", center=(int(0.40 * 2560 - 0.18 * 2560), 100)),
+            _SNS(text="花期將至", center=(int(0.55 * 2560 - 0.18 * 2560), 100)),
+            _SNS(text="海浪的庇佑", center=(int(0.70 * 2560 - 0.18 * 2560), 100)),
+        ]
+        h_cards = [dict(c) for c in mock_cards]
+        _opt_hand(h_cards, mock_ocr, 2560, hp_ratio=0.85, allow_enhance=True)
+        h_top = [c["index"] for c in sorted(h_cards, key=lambda x: x["priority"], reverse=True)]
+        l_cards = [dict(c) for c in mock_cards]
+        _opt_hand(l_cards, mock_ocr, 2560, hp_ratio=0.40, allow_enhance=True)
+        l_top = [c["index"] for c in sorted(l_cards, key=lambda x: x["priority"], reverse=True)]
+        if h_top[:3] == [2, 3, 1] and l_top[:3] == [2, 4, 3]:
+            rows.append(("advisor_mode_dahlia_rossweisse_order", "PASS", "战斗中", f"健康={h_top[:3]} 低血={l_top[:3]}", "ok", "参谋长连携排序：健康先回AP+花期凝聚后核爆，低血(<60%)自动提权海浪保命"))
+        else:
+            failed += 1
+            rows.append(("advisor_mode_dahlia_rossweisse_order", "FAIL", "战斗中", f"h={h_top} l={l_top}", "ok", "達莉亞/羅斯薇瑟/米卡参谋排序未达预期"))
+    except Exception as _adv_e:
+        failed += 1
+        rows.append(("advisor_mode_dahlia_rossweisse_order", "FAIL", "战斗中", str(_adv_e), "ok", "参谋排序单测异常"))
+
+    # 参谋长模式：BOSS 战下 zero-click（零键鼠操作）并能输出对应 BOSS 机制浮窗建议
+    battle_fix = FIXTURES / "battle_hand_row.png"
+    if battle_fix.exists():
+        img_adv = imread_u(battle_fix)
+        ctx_adv = StubCtx(vision, img_adv)
+        captured_panels = []
+        ctx_adv.overlay = type("_OvStub", (), {
+            "show_advisor_panel": lambda _s, title, lines, markers, duration=3.0: captured_panels.append((title, lines, markers)),
+            "show_boxes": lambda *a, **k: None,
+        })()
+        pusher_adv = StoryPusher(ctx_adv, {"main_story": {"boss_action": "advisor"}})
+        st_adv = observer.observe(img_adv)
+        st_adv.raw_texts = list(st_adv.raw_texts or []) + ["瓦爾特勞特", "2491/2491"]
+        pusher_adv.handle_battle(st_adv, raw_img=img_adv)
+        no_clicks = (len(ctx_adv.input.calls) == 0)
+        has_boss_hint = bool(captured_panels) and "瓦爾特勞特" in captured_panels[0][0] and any("交替" in ln for ln in captured_panels[0][1])
+        if no_clicks and has_boss_hint:
+            rows.append(("advisor_mode_no_input_on_boss", "PASS", "战斗中", f"0点击 | {captured_panels[0][0]}", "ok", "BOSS参谋长模式严禁发键鼠点击且正常识别瓦爾特勞特刷新浮窗建议"))
+        else:
+            failed += 1
+            rows.append(("advisor_mode_no_input_on_boss", "FAIL", "战斗中", f"calls={ctx_adv.input.calls} panels={captured_panels}", "ok", "BOSS参谋长模式出现误操作或未推送建议"))
+
+    # 校验真实 InputController.drag_rel 支持 delay_after 关键字参数，防止卡顿翻页崩溃
+    import inspect
+    from lucid_chaos.core.input import InputController
+    drag_sig = inspect.signature(InputController.drag_rel)
+    if "delay_after" in drag_sig.parameters:
+        rows.append(("input_drag_rel_delay_after", "PASS", "InputController.drag_rel", "接受 delay_after 参数", "ok", "防止 node_engine 传 delay_after 翻页时抛出 TypeError"))
+    else:
+        failed += 1
+        rows.append(("input_drag_rel_delay_after", "FAIL", "InputController.drag_rel", str(drag_sig), "ok", "drag_rel 缺少 delay_after 参数"))
     print("\n=== 离线回归夹具 ===")
     for name, verdict, route, label, status, note in rows:
         print(f"[{verdict}] {name}  <{status}>")

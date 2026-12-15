@@ -51,8 +51,12 @@ class SceneRouter:
         self._remove_scroll_count = 0
         self._remove_cap_hits = 0
         self._remove_last_time = 0.0
+        self._mem_cap_modal_streak = 0
+        self._mem_cap_modal_last_ts = 0.0
         self._copy_hero_attempt = 0
         self._copy_hero_last_time = 0.0
+        self._engrave_attempt = 0
+        self._engrave_last_time = 0.0
 
     def classify_frame(self, frame, state: Optional[GameState] = None) -> SceneResult:
         """
@@ -227,18 +231,42 @@ class SceneRouter:
             return True
 
         # 记忆上限 / 模糊記憶上限拦截弹窗（例如「已達模糊記憶上限 / 超過記憶上限 / 無法獲得」）：
-        # 绝不硬点確認导致死循环，立即按 F1(跳過) 或 ESC(取消/返回) 退出！
+        # 当存在「取消/ESC」模态弹窗时必须先按 ESC 关闭弹窗（此时底层 F1 跳過被遮罩拦截无效）；
+        # 若无取消弹窗且画面直接提供「跳過/F1」再按 F1 跳过。
         if any(w in text_corpus for w in ["記憶上限", "记忆上限", "模糊記憶上限", "模糊记忆上限", "超過上限", "超过上限", "已達上限", "已达上限"]) and not any(
             w in text_corpus for w in ["卡厄思資訊", "卡厄思资讯", "關卡資訊", "关卡资讯"]
         ):
+            now_mc = time.time()
+            if now_mc - getattr(self, "_mem_cap_modal_last_ts", 0.0) > 15.0:
+                self._mem_cap_modal_streak = 0
+            self._mem_cap_modal_last_ts = now_mc
+            self._mem_cap_modal_streak += 1
             self._remove_cap_hits += 1
-            self._remove_last_time = time.time()
-            logger.warning(f"【记忆上限拦截】检测到记忆/存档点数上限提示 (cap_hits={self._remove_cap_hits}) -> 绝不强行确认，按 F1/ESC 安全跳过...")
+            self._remove_last_time = now_mc
+            has_modal_cancel = any(w in text_corpus for w in ("取消", "部分存檔", "部分存档", "發生變異", "发生变异"))
+            if self.node_engine is not None:
+                self.node_engine._memory_cap_skip_until = now_mc + 15.0
             self._record(state, "safety:memory_cap_skip")
-            if any(w in text_corpus for w in ["跳過", "跳过", "F1"]):
-                self.ctx.input.send_key(KEYS["F1"], delay_after=1.0, label="【记忆上限】跳过(F1)")
+            if has_modal_cancel:
+                if self._mem_cap_modal_streak >= 2:
+                    logger.warning(
+                        f"【记忆上限放行】15秒内连续第 {self._mem_cap_modal_streak} 次遇到记忆上限弹窗"
+                        "（底层不可跳过灵光/奖励）-> 按 ENTER 確認放行避免 45s 死循环..."
+                    )
+                    self._mem_cap_modal_streak = 0
+                    if not self.ctx.input.tap_action("confirm", delay_after=1.0, label="【记忆上限】ENTER确认放行"):
+                        self.ctx.input.click_rel(0.655, 0.625, delay_after=1.0, label="【记忆上限】点击確認")
+                else:
+                    logger.warning(f"【记忆上限拦截】检测到记忆上限确认弹窗 (cap_hits={self._remove_cap_hits}) -> 先按 ESC 取消弹窗并准备跳过...")
+                    if not self.ctx.input.tap_action("cancel", delay_after=1.0, label="【记忆上限】ESC取消"):
+                        self.ctx.input.click_rel(0.340, 0.625, delay_after=1.0, label="【记忆上限】点击取消")
+            elif not any(w in text_corpus for w in ("跳過", "跳过", "F1")):
+                logger.warning(f"【记忆上限拦截】检测到记忆上限确认弹窗 (cap_hits={self._remove_cap_hits}) -> 先按 ESC 取消弹窗并准备跳过...")
+                if not self.ctx.input.tap_action("cancel", delay_after=1.0, label="【记忆上限】ESC取消"):
+                    self.ctx.input.click_rel(0.340, 0.625, delay_after=1.0, label="【记忆上限】点击取消")
             else:
-                self.ctx.input.tap_action("cancel", delay_after=1.0, label="【记忆上限】ESC取消")
+                logger.warning(f"【记忆上限拦截】检测到记忆/存档点数上限提示 (cap_hits={self._remove_cap_hits}) -> 按 F1 安全跳过...")
+                self.ctx.input.send_key(KEYS["F1"], delay_after=1.0, label="【记忆上限】跳过(F1)")
             return True
 
         # 卡厄思資訊 / 關卡資訊 / 撤退二次确认浮层（含 撤退 / 確定要撤退嗎？ / 撤退後無法繼續）：绝不点撤退或確認，立即点取消/ESC 关闭返回局内
@@ -402,12 +430,28 @@ class SceneRouter:
                 self._record(state, "safety:therapy_exit")
                 self.ctx.input.click_rel(0.045, 0.093, delay_after=1.5, label="【治療中心】返回")
                 return True
-            # 若底部【消除記憶】已显示费用（如 30,000，非 0），直接点击【消除記憶】；否则先点选首位患者卡片 (0.420, 0.370)
-            has_cost = bool(re.search(r"[1-9]\d*,?\d{3}", text_corpus))
+            # 若底部【消除記憶】按钮区域(0.45<=x<=0.75, 0.85<=y<=0.97)已显示非零费用(如 30,000)，才直接点击；
+            # 绝不能全局匹配 text_corpus，否则右上角持有金币 21269K 会误触发导致未选患者死循环点灰色按钮！
+            has_cost = any(
+                bool(re.search(r"[1-9]\d*,?\d{3}", getattr(t, "text", "") or ""))
+                and 0.45 <= getattr(t, "center_rel", (0, 0))[0] <= 0.75
+                and 0.85 <= getattr(t, "center_rel", (0, 0))[1] <= 0.97
+                for t in (ocr_targets or [])
+            )
             if has_cost:
-                logger.info("【治療中心】已选中崩溃角色 -> 点击底部【消除記憶】(0.600, 0.875)...")
+                erase_t = next(
+                    (
+                        t for t in (ocr_targets or [])
+                        if any(k in (getattr(t, "text", "") or "") for k in ("消除記憶", "消除记忆"))
+                        and 0.45 <= getattr(t, "center_rel", (0, 0))[0] <= 0.75
+                        and 0.85 <= getattr(t, "center_rel", (0, 0))[1] <= 0.97
+                    ),
+                    None,
+                )
+                ey = round(getattr(erase_t, "center_rel", (0.600, 0.926))[1], 3) if erase_t else 0.926
+                logger.info(f"【治療中心】已选中崩溃角色 -> 点击底部【消除記憶】(0.600, {ey})...")
                 self._record(state, "safety:therapy_click_erase")
-                self.ctx.input.click_rel(0.600, 0.875, delay_after=1.5, label="【治療中心】点击消除記憶")
+                self.ctx.input.click_rel(0.600, ey, delay_after=1.5, label="【治療中心】点击消除記憶")
             else:
                 logger.info("【治療中心】检测到崩溃角色 -> 点选首位患者卡片 (0.420, 0.370)...")
                 self._record(state, "safety:therapy_select_patient")
@@ -554,7 +598,7 @@ class SceneRouter:
                     self._record(state, "safety:confirm_skip_weekly_loot")
                     self.ctx.input.tap_action("confirm", delay_after=1.4, label="【战利品】确认继续(ENTER)")
                     return True
-            # 二次确认弹窗：「卡厄思戰利品 / 使用1張戰利品認證卡牌兌換獎勵」-> 点击橙色【獲得 1】(0.658, 0.690)
+            # 二次确认弹窗：「卡厄思戰利品 / 使用1張戰利品認證卡牌兌換獎勵」-> 无 ENTER 快捷键，必须直接点击橙色【獲得 1】
             is_loot_confirm_modal = (not is_skip_loot_warning) and any(
                 k in text_corpus for k in (
                     "卡厄思戰利品", "卡厄思战利品", "卡厄思戟利品", "卡厄思利品",
@@ -563,11 +607,22 @@ class SceneRouter:
             ) and any(k in text_corpus for k in ("取消", "獲得", "获得", "認證卡牌", "认证卡牌", "懿證卡牌"))
             if has_free_voucher and is_loot_confirm_modal:
                 logger.info(
-                    f"【每周战利品 -> 确认兑换】检测到「卡厄思戰利品」确认弹窗 (剩余 {m_voucher.group(0)}) -> 按 ENTER 兑换..."
+                    f"【每周战利品 -> 确认兑换】检测到「卡厄思戰利品」确认弹窗 (剩余 {m_voucher.group(0)}) -> 直接点击橙色【獲得 1】..."
                 )
                 self._record(state, "safety:claim_weekly_boss_loot_confirm")
-                if not self.ctx.input.tap_action("confirm", delay_after=1.5, label="【战利品】ENTER确认"):
-                    self.ctx.input.click_rel(0.658, 0.690, delay_after=1.8, label="【战利品】确认獲得(1券)")
+                claim_t = next(
+                    (
+                        t for t in (ocr_targets or [])
+                        if any(k in (getattr(t, "text", "") or "") for k in ("獲得", "获得"))
+                        and 0.50 <= getattr(t, "center_rel", (0, 0))[0] <= 0.80
+                        and 0.64 <= getattr(t, "center_rel", (0, 0))[1] <= 0.78
+                    ),
+                    None,
+                )
+                if claim_t is not None:
+                    self.ctx.input.click_target(claim_t, delay_after=1.8, label="【战利品】确认獲得(1券)")
+                else:
+                    self.ctx.input.click_rel(0.658, 0.708, delay_after=1.8, label="【战利品】确认獲得(1券)")
                 return True
             already_claimed = any(k in text_corpus for k in ("獲得了額外", "获得了额外", "得了额外", "得了額外"))
             has_extra_loot_prompt = (not already_claimed) and (
@@ -584,6 +639,15 @@ class SceneRouter:
                 if not self.ctx.input.send_key(KEYS["F2"], delay_after=1.5, label="【战利品】F2免费领取"):
                     self.ctx.input.click_rel(0.890, 0.398, delay_after=1.8, label="【战利品】点击獲得(1券)")
                 return True
+
+        if any(k in text_corpus for k in ("套裝效果", "套装效果", "套裝推薦戰鬥員", "套装推荐战斗员")) and not any(
+            k in text_corpus for k in ("配置隊伍", "配置队伍", "德朗商店")
+        ):
+            logger.info("【弹窗关闭】检测到装备/记忆碎片详情预览框 -> 按 ESC 关闭...")
+            self._record(state, "safety:relic_detail_close")
+            if not self.ctx.input.tap_action("cancel", delay_after=1.0, label="【装备详情】ESC关闭"):
+                self.ctx.input.click_rel(0.825, 0.228, delay_after=1.0, label="【装备详情】点击关闭")
+            return True
 
         if proceed_hits or (
             any(k in text_corpus for k in ("探索度分數", "探索度分数", "暫時返回", "暂时返回"))
@@ -636,13 +700,21 @@ class SceneRouter:
         # 绝不能当成弹窗关闭按钮误点，必须放行至正常选牌逻辑！
         # -------------------------------------------------------------
         from ..core.features import card_layout
+        is_card_detail = any(w in text_corpus for w in ["查看詳情", "查看祥情"])
         has_3cards_layout = bool(card_layout(ocr_targets).get('ok', False))
         is_epiphany_screen = (
             any(w in text_corpus for w in ["靈光一閃", "灵光一闪", "靈光一", "靈光"])
             and any(w in text_corpus for w in ["查看內容", "查看内容", "CAPS", "效果選擇", "效果选择"])
-            and not any(w in text_corpus for w in ["查看詳情", "查看祥情", "詳情", "详情"])
+            and not is_card_detail
+            and not any(w in text_corpus for w in ["詳情", "详情"])
         )
-        if not (has_3cards_layout or is_epiphany_screen):
+        is_dual_or_assign_bottom = (not is_card_detail) and any(
+            w in text_corpus for w in (
+                "取消", "購買", "购买", "購置", "長按穿戴中", "长按穿戴中",
+                "140pt", "120pt", "提煉", "提炼", "提烦", "提練", "跳過", "跳过", "決定", "决定",
+            )
+        )
+        if is_card_detail or not (has_3cards_layout or is_epiphany_screen or is_dual_or_assign_bottom):
             h_img, w_img = raw_img.shape[:2]
             strip = raw_img[int(0.88 * h_img):int(0.98 * h_img), int(0.30 * w_img):int(0.70 * w_img)]
             if strip.size > 0:
@@ -653,10 +725,19 @@ class SceneRouter:
                     if (xs.max() - xs.min()) >= int(0.10 * w_img):     # 必须是"横向长条"按钮，不是零散色块
                         cx = int(0.30 * w_img + xs.mean())
                         cy = int(0.88 * h_img + ys.mean())
-                        logger.info(f"【弹窗关闭】检测到底部中央橙色大按钮（關閉/確認），点击退回上一层 (坐标: {cx}, {cy})...")
-                        self._record(state, "safety:bottom_center_button")
-                        self.ctx.input.click_client(cx, cy, delay_after=1.5, label="【弹窗】關閉/確認")
-                        return True
+                        rx = cx / float(w_img)
+                        if not is_card_detail and not (0.42 <= rx <= 0.58):
+                            cx = cy = -1
+                        if cx >= 0:
+                            self._record(state, "safety:bottom_center_button")
+                            if is_card_detail and "ESC" in text_corpus.upper():
+                                logger.info("【弹窗关闭】检测到「查看詳情」且有 ESC 快捷键 -> 优先按 ESC 关闭...")
+                                if not self.ctx.input.tap_action("cancel", delay_after=1.2, label="【弹窗】ESC關閉"):
+                                    self.ctx.input.click_rel(rx, cy / float(h_img), delay_after=1.5, label="【弹窗】關閉/確認")
+                            else:
+                                logger.info(f"【弹窗关闭】检测到底部中央橙色大按钮（關閉/確認），点击退回上一层 (坐标: {cx}, {cy})...")
+                                self.ctx.input.click_rel(rx, cy / float(h_img), delay_after=1.5, label="【弹窗】關閉/確認")
+                            return True
 
         # -------------------------------------------------------------
         # Universal Safety Check:「點擊畫面可關閉視窗」/ 底部中央 [ENTER] 关闭视窗弹窗
@@ -680,10 +761,38 @@ class SceneRouter:
         )
 
         if has_close_window_text or has_bottom_enter_center:
-            logger.info("【弹窗推进】检测到「點擊畫面可關閉視窗 / [ENTER]」提示 -> 立即发送 ENTER 并点击屏幕推进...")
             self._record(state, "safety:click_to_close_modal")
-            if not self.ctx.input.tap_action("confirm", delay_after=0.9, label="【弹窗】ENTER关闭"):
+            has_enter_hint = has_bottom_enter_center or ("ENTER" in text_corpus.upper())
+            if has_enter_hint:
+                logger.info("【弹窗推进】检测到 [ENTER] 关闭提示 -> 键盘优先发送 ENTER 推进...")
+                if not self.ctx.input.tap_action("confirm", delay_after=0.9, label="【弹窗】ENTER关闭"):
+                    self.ctx.input.click_rel(0.50, 0.14, delay_after=0.9, label="【弹窗】安全顶部空白处关闭")
+            else:
+                logger.info("【弹窗推进】检测到「點擊畫面可關閉視窗」(无ENTER键位) -> 点击画面关闭推进...")
                 self.ctx.input.click_rel(0.50, 0.14, delay_after=0.9, label="【弹窗】安全顶部空白处关闭")
+            return True
+
+        # -------------------------------------------------------------
+        # Single-card「靈光一閃」展示页：仅顶部标题「靈光一閃」+ 中央单卡，无3选1/选人/卡组文案
+        # -------------------------------------------------------------
+        has_top_epiphany_title = any(
+            (getattr(t, "text", "") or "").strip() in ("靈光一閃", "灵光一闪")
+            and 0.38 <= t.center_rel[0] <= 0.62
+            and 0.06 <= t.center_rel[1] <= 0.16
+            and len((getattr(t, "text", "") or "").strip()) <= 8
+            for t in (ocr_targets or [])
+        )
+        epiphany_exclude_kws = (
+            "查看內容", "查看内容", "CAPS", "請選擇", "请选择",
+            "欲獲得", "欲获得", "欲觸發", "欲触发",
+            "戰鬥員", "战斗员", "選擇卡牌", "选择卡牌",
+            "欲複製", "欲复制", "欲轉換", "欲转换",
+        )
+        if has_top_epiphany_title and not any(k in text_corpus for k in epiphany_exclude_kws):
+            self._record(state, "safety:epiphany_single_card_confirm")
+            logger.info("【灵光展示】检测到单卡「靈光一閃」展示页 -> 按 ENTER 确认推进...")
+            if not self.ctx.input.tap_action("confirm", delay_after=0.9, label="【灵光展示】ENTER确认"):
+                self.ctx.input.click_rel(0.50, 0.14, delay_after=0.9, label="【灵光展示】点击关闭")
             return True
 
         # -------------------------------------------------------------
@@ -772,14 +881,22 @@ class SceneRouter:
                 self._record(state, "safety:card_removal_skip")
                 return _exit_remove_screen("【删牌】禁用跳过")
 
-            # FSM 状态 1：检查左侧可见角色的 pt 记忆容量（如 160/140pt）
+            # FSM 状态 1：检查左侧可见角色的 pt 记忆容量（如 160/140pt）与米卡位置
             top_pt = None
             bot_pt = None
+            mika_in_top = False
+            mika_in_bot = False
             for t in (ocr_targets or []):
                 rx, ry = getattr(t, "center_rel", (0.0, 0.0))
-                if not (0.05 <= rx <= 0.30):
+                if not (0.03 <= rx <= 0.30):
                     continue
-                m_pt = re.search(r"(\d+)\s*/\s*(\d+)\s*pt", getattr(t, "text", "") or "", re.IGNORECASE)
+                txt_l = getattr(t, "text", "") or ""
+                if "米卡" in txt_l or "mika" in txt_l.lower():
+                    if 0.12 <= ry < 0.54:
+                        mika_in_top = True
+                    elif 0.54 <= ry <= 0.90:
+                        mika_in_bot = True
+                m_pt = re.search(r"(\d+)\s*/\s*(\d+)\s*pt", txt_l, re.IGNORECASE)
                 if not m_pt:
                     continue
                 pair = (int(m_pt.group(1)), int(m_pt.group(2)))
@@ -791,6 +908,8 @@ class SceneRouter:
             top_capped = (top_pt is not None and top_pt[0] >= top_pt[1])
             bot_capped = (bot_pt is not None and bot_pt[0] >= bot_pt[1])
             all_visible_capped = (top_capped and bot_capped) if (top_pt is not None and bot_pt is not None) else (top_capped or bot_capped)
+            team_cfg = (self.config.get("build_preferences", {}) or {}).get("team", []) or []
+            want_mika_first = any("米卡" in str(n) or "mika" in str(n).lower() for n in team_cfg)
 
             # FSM Exit：已经滑动查遍全队仍无可用角色，或连续触发记忆上限 >= 2 次 -> 优雅退出并标记本商店已处理
             if self._remove_scroll_count >= 3 or self._remove_cap_hits >= 2:
@@ -801,14 +920,24 @@ class SceneRouter:
                 self._record(state, "safety:card_removal_exit_capped")
                 return _exit_remove_screen("【删牌】满pt退出")
 
-            # FSM Scroll：当前可见角色全部满/超记忆上限，或刚撞过上限 -> 下滑切换下一位队友
-            if all_visible_capped or self._remove_cap_hits >= 1:
+            # FSM Scroll：优先下划找米卡删废卡；或当前可见角色全满记忆 -> 下滑切换下一位队友
+            if (
+                all_visible_capped
+                or self._remove_cap_hits >= 1
+                or (want_mika_first and not (mika_in_top or mika_in_bot) and self._remove_scroll_count == 0)
+            ):
                 self._remove_scroll_count += 1
                 self._remove_cap_hits = 0
-                logger.info(
-                    f"【卡牌移除 -> 状态机切人】当前角色已满记忆 ({top_pt}, {bot_pt}) -> "
-                    f"下滑第 {self._remove_scroll_count}/3 次切换未满上限队友..."
-                )
+                if want_mika_first and not (mika_in_top or mika_in_bot) and not all_visible_capped:
+                    logger.info(
+                        f"【卡牌移除 -> 优先米卡】当前画面未见米卡 -> "
+                        f"先下滑第 {self._remove_scroll_count}/3 次优先找米卡移除基础废卡..."
+                    )
+                else:
+                    logger.info(
+                        f"【卡牌移除 -> 状态机切人】当前角色已满记忆 ({top_pt}, {bot_pt}) -> "
+                        f"下滑第 {self._remove_scroll_count}/3 次切换未满上限队友..."
+                    )
                 self._record(state, "safety:card_removal_scroll")
                 self.ctx.input.drag_rel(
                     0.500, 0.780, 0.500, 0.200, steps=18, duration=0.45,
@@ -816,8 +945,12 @@ class SceneRouter:
                 )
                 return True
 
-            # FSM Pick：限定在未满记忆上限角色所在行内挑基础白板卡
-            if (not top_capped) and (top_pt is not None) and (bot_pt is not None):
+            # FSM Pick：若米卡在列且未满记忆上限，优先限定在米卡行删基础废卡；否则选未满记忆行
+            if mika_in_top and not top_capped:
+                y_lo, y_hi = 0.14, 0.52
+            elif mika_in_bot and not bot_capped:
+                y_lo, y_hi = 0.54, 0.86
+            elif (not top_capped) and (top_pt is not None) and (bot_pt is not None):
                 y_lo, y_hi = 0.14, 0.52
             elif top_capped and (bot_pt is not None) and (not bot_capped):
                 y_lo, y_hi = 0.54, 0.86
@@ -827,9 +960,17 @@ class SceneRouter:
             junk_kws = (
                 "基本技能", "立劍", "立剑", "基本攻擊", "基本攻击",
                 "基本防禦", "基本防御", "長劍斬擊", "长剑斩击", "劍擊", "剑击",
-                "光之治癒", "水彈", "水箭",
+                "光之治癒", "水彈", "水箭", "水流", "水之箭", "水球",
             )
-            protect_kws = ("明滅劍", "明灭剑", "明减劍", "劍之共鳴", "剑之共鸣", "光之劍路", "循環之刃", "成長促進", "神聖香爐", "氾濫")
+            protect_kws = (
+                "明滅劍", "明灭剑", "明减劍", "明减創", "明滅", "明灭", "明减",
+                "劍之共鳴", "剑之共鸣", "劍之共", "創之共", "创之共", "之共", "共鳴", "共鸣",
+                "光之劍路", "劍路", "剑路", "循環之刃", "循環", "循环",
+                "成長促進", "神聖香爐", "神聖", "神圣", "氾濫",
+                "水之根源", "水之根", "海浪的庇佑", "海浪", "漩渦", "漩涡",
+                "水波", "泛濫", "泛滥", "獲得3AP", "獲得2AP", "獲得1AP", "行動點數",
+                "爆裂花束", "爆破花束", "花期將至", "花信", "綻放蓄勢",
+            )
             junk_target = next(
                 (
                     t for t in (ocr_targets or [])
@@ -840,7 +981,10 @@ class SceneRouter:
                 ),
                 None,
             )
-            ui_noise = ("移除卡牌", "欲移除", "取消", "跳過", "跳过", "ENTER", "SPACE", "CAPS", "pt", "PT")
+            ui_noise = (
+                "移除卡牌", "欲移除", "取消", "跳過", "跳过", "ENTER", "SPACE", "CAPS", "pt", "PT",
+                "已復製", "已複製", "已复制", "靈光一閃", "灵光一闪", "專屬", "专属", "保留",
+            )
             if junk_target is None:
                 junk_target = next(
                     (
@@ -849,6 +993,7 @@ class SceneRouter:
                         and y_lo <= getattr(t, "center_rel", (0, 0))[1] <= y_hi
                         and not any(p in (getattr(t, "text", "") or "") for p in protect_kws)
                         and not any(n in (getattr(t, "text", "") or "") for n in ui_noise)
+                        and not (getattr(t, "text", "") or "").strip().isdigit()
                         and len((getattr(t, "text", "") or "").strip()) >= 2
                     ),
                     None,
@@ -920,14 +1065,40 @@ class SceneRouter:
                 ocr_targets or [], cols, engrave_weights, y_range=(0.20, 0.75)
             )
             pick_idx = best_idx if (best_idx is not None and best_score > 0) else 0
-            logger.info(
-                f"【刻印记忆】检测到「選擇刻印的記憶」-> 选中第 {pick_idx + 1} 张卡 (命中 {best_hits}, 得分={best_score}) 并点击右下【確認】..."
-            )
+            now = time.time()
+            if now - self._engrave_last_time > 15.0:
+                self._engrave_attempt = 0
+            self._engrave_last_time = now
+            att = self._engrave_attempt
+            self._engrave_attempt += 1
+
+            confirm_lit = False
+            if raw_img is not None and raw_img.size > 0:
+                ih, iw = raw_img.shape[:2]
+                c_crop = raw_img[int(0.89 * ih):int(0.97 * ih), int(0.80 * iw):int(0.97 * iw)]
+                if c_crop.size > 0:
+                    c_hsv = cv2.cvtColor(c_crop, cv2.COLOR_BGR2HSV)
+                    orange_ratio = float(
+                        ((c_hsv[:, :, 0] >= 8) & (c_hsv[:, :, 0] <= 28) & (c_hsv[:, :, 1] >= 120) & (c_hsv[:, :, 2] >= 160)).mean()
+                    )
+                    confirm_lit = orange_ratio >= 0.15
+
             self._record(state, "safety:memory_engrave")
-            # 用单次数字键选中（避免鼠标点击误触「長按卡牌以查看資訊」），再按 ENTER 确认
-            self.ctx.input.tap_card(pick_idx + 1, times=1, delay_after=0.45, label=f"【刻印记忆】键{pick_idx + 1}选中")
-            if not self.ctx.input.tap_action("confirm", delay_after=1.0, label="【刻印记忆】ENTER确认"):
-                self.ctx.input.click_rel(0.890, 0.880, delay_after=1.0, label="【刻印记忆】点击確認")
+            if confirm_lit:
+                logger.info(
+                    f"【刻印记忆】检测到右下【確認】已高亮橙色 (第{att + 1}次) -> 跳过选卡防反选，直接点击确认 (0.890, 0.930)..."
+                )
+                self.ctx.input.click_rel(0.890, 0.930, delay_after=1.0, label="【刻印记忆】点击確認")
+            else:
+                logger.info(
+                    f"【刻印记忆】检测到「選擇刻印的記憶」(第{att + 1}次) -> 选中第 {pick_idx + 1} 张卡 (命中 {best_hits}, 得分={best_score}) 并点击右下【確認】..."
+                )
+                if att % 2 == 0:
+                    if not self.ctx.input.tap_card(pick_idx + 1, times=1, delay_after=0.55, label=f"【刻印记忆】键{pick_idx + 1}选中"):
+                        self.ctx.input.click_rel(col_xs[pick_idx], 0.480, delay_after=0.55, label=f"【刻印记忆】点击第{pick_idx + 1}张卡")
+                else:
+                    self.ctx.input.click_rel(col_xs[pick_idx], 0.480, delay_after=0.55, label=f"【刻印记忆】点击第{pick_idx + 1}张卡")
+                self.ctx.input.click_rel(0.890, 0.930, delay_after=1.0, label="【刻印记忆】点击確認")
             return True
 
         # -------------------------------------------------------------
@@ -961,6 +1132,8 @@ class SceneRouter:
                 self.ctx.input.tap_action("confirm", delay_after=1.0, label="【記憶雕琢】ENTER确认")
                 return True
             self._memory_carve_used = False
+            if self.node_engine is not None:
+                self.node_engine._memory_carve_left_until = time.time() + 45.0
             logger.info("【記憶雕琢】免费加工已用完或不可用 -> 点击右下【離開】(0.905, 0.888)...")
             self._record(state, "safety:memory_carve_leave")
             self.ctx.input.click_rel(0.905, 0.888, delay_after=1.4, label="【記憶雕琢】點擊離開")
@@ -1251,7 +1424,19 @@ class SceneRouter:
         elif res.scene == SceneType.HOME_LOBBY:
             if self.config.get("mode") == "galaxy_disaster":
                 logger.info("【流程进度 -> 游戏大厅】检测到主界面大厅，点击右下角【银河系灾害/雪上凝結】活动横幅...")
-                self.ctx.input.click_area_rel(0.78, 0.82, 0.94, 0.89, delay_after=2.0, label="【大厅】点击雪上凝結横幅")
+                banner_t = next(
+                    (
+                        t for t in (ocr_targets or [])
+                        if any(k in (getattr(t, "text", "") or "") for k in ("雪上凝結", "凝結", "約定"))
+                        and getattr(t, "center_rel", (0, 0))[0] >= 0.72
+                        and getattr(t, "center_rel", (0, 0))[1] >= 0.80
+                    ),
+                    None,
+                )
+                if banner_t is not None:
+                    self.ctx.input.click_target(banner_t, delay_after=2.5, label="【大厅】点击雪上凝結横幅(OCR)")
+                else:
+                    self.ctx.input.click_area_rel(0.78, 0.86, 0.95, 0.94, delay_after=2.5, label="【大厅】点击雪上凝結横幅")
                 return True
             logger.info("【流程进度 -> 游戏大厅】检测到主界面大厅，优先按快捷键 4 进入卡厄思模式...")
             if not self.ctx.input.send_key(KEYS["4"], delay_after=1.5, label="【大厅】按4进入卡厄思"):
@@ -1392,6 +1577,19 @@ class SceneRouter:
                 else:
                     self.ctx.input.click_area_rel(0.26, 0.51, 0.34, 0.60, delay_after=2.0, label="【银河系灾害】点击卡厄思")
                 return True
+            if (
+                any(k in text_corpus for k in ("銀河系災害", "银河系灾害", "銀河系害"))
+                and not any(
+                    k in text_corpus for k in (
+                        "前往銀河系", "前往银河系", "前往銀河", "前往银河",
+                        "推薦活動", "推荐活动", "定期活動", "定期活动",
+                        "活動說明", "活动说明", "雪上凝結", "雪上凝结",
+                    )
+                )
+            ):
+                logger.info("【流程进度 -> 银河系灾害】检测到银河系灾害主地图加载动画，等待 1.2s UI 淡入...")
+                time.sleep(1.2)
+                return True
             logger.info("【流程进度 -> 银河系灾害】检测到活动入口页，准备进入【雪上凝結】...")
             right_snow = None
             left_snow = None
@@ -1418,6 +1616,19 @@ class SceneRouter:
         # -------------------------------------------------------------
         # 3. Fallback for UNKNOWN / Interstitial Transition
         # -------------------------------------------------------------
+        # Full-Map Overview unstuck: 全屏小地图视角 (M 键全图) 未自动退出导致落入 UNKNOWN
+        if raw_img is not None:
+            try:
+                from ..logic.full_map_dag import is_full_map_screen
+                if is_full_map_screen(raw_img):
+                    self._record(state, "safety:full_map_overview_close")
+                    logger.info("【全图视角脱离】检测到全屏小地图视角 (M) 滞留 -> 发送 M 键关闭全图返回肉鸽选路...")
+                    if not self.ctx.input.send_key(0x4D, delay_after=0.9, label="【全图】按M关闭全屏地图"):
+                        self.ctx.input.tap_action("cancel", delay_after=0.9, label="【全图】ESC关闭全屏地图")
+                    return True
+            except Exception:  # noqa: BLE001
+                pass
+
         # Check if orange leave / obtain button is present
         engine = self.node_engine or (self.story_pusher.node_engine if self.story_pusher else None)
         if engine and engine.check_and_click_leave_button(raw_img):

@@ -265,11 +265,22 @@ class StoryPusher:
             else:
                 return []
 
+        combat_noise_kws = {
+            "WEAK", "BREAK", "CRIT", "MISS", "BLOCK", "IMMUNE",
+            "AUTO", "CTRL", "ENTER", "ESC", "SPACE", "AP", "EP", "HP", "LV", "TURN",
+        }
         choices = []
         for t in ocr_targets:
             rx, ry = t.center_rel
+            txt = (getattr(t, "text", "") or "").strip()
+            if len(txt) < 2:
+                continue
+            if re.fullmatch(r"[\d,.\+\-%/\s]+", txt):
+                continue
+            if txt.upper() in combat_noise_kws:
+                continue
             # Exclude stage badges and chapter titles
-            if any(k in t.text for k in ["#0", "#1", "#2", "第", "章", "節", "關", "关"]):
+            if any(k in txt for k in ["#0", "#1", "#2", "第", "章", "節", "關", "关"]):
                 continue
             # Exclude top bar (ry < 0.22) and bottom subtitles (ry > 0.70)
             if 0.30 <= rx <= 0.70 and 0.25 <= ry <= 0.68:
@@ -508,7 +519,10 @@ class StoryPusher:
         crop_orange = raw_img[int(0.85 * h):int(0.96 * h), int(0.75 * w):int(0.98 * w)]
         hsv_o = cv2.cvtColor(crop_orange, cv2.COLOR_BGR2HSV) if crop_orange.size > 0 else None
         has_orange_loot = (np.count_nonzero(cv2.inRange(hsv_o, np.array([8, 120, 120]), np.array([25, 255, 255]))) >= 2000) if hsv_o is not None else False
-        has_loot_kw = any(w in text_corpus for w in ["獲得", "获得", "未顯現的靈光一閃", "未显现的灵光一闪", "信用點數", "信用点数", "戰鬥結束", "战斗结束"])
+        has_loot_kw = any(w in text_corpus for w in [
+            "獲得", "获得", "結算", "结算", "未顯現的靈光一閃", "未显现的灵光一闪", "未无現",
+            "信用點數", "信用点数", "信用點数", "復製卡牌", "複製卡牌", "戰鬥結束", "战斗结束",
+        ])
 
         if has_orange_loot or (has_loot_kw and ("ENTER" in text_corpus or "F1" in text_corpus)):
             logger.info("【关卡结算】检测到战后战利品【ENTER 獲得】画面 -> 键盘优先按 ENTER 极速领取并推进...")
@@ -787,7 +801,13 @@ class StoryPusher:
         text_corpus = " ".join(state.raw_texts)
         auto_status = self.battle_mgr.inspect_auto_battle_status(raw_img)
         is_locked = (auto_status == 'LOCKED')
-        is_boss = (is_locked or any(w in text_corpus for w in ["BOSS", "首领", "首領", "領主", "首脑"]))
+        boss_kws = (
+            "BOSS", "首领", "首領", "領主", "首脑",
+            "審判的使者", "审判的使者", "判的使者",
+            "瓦爾特勞特", "瓦爾特劳特", "瓦尔特劳特",
+            "被壓迫的僕人", "被压迫的仆人", "維亞迪烏斯", "维亚迪乌斯", "塞拉菲翁", "賽拉菲翁",
+        )
+        is_boss = (is_locked or any(w in text_corpus for w in boss_kws))
 
         # 0. Check Epiphany selection during combat
         if state.screen == ScreenState.EPIPHANY_SELECTION or self.battle_mgr.is_epiphany_screen(raw_img, state):
@@ -814,6 +834,12 @@ class StoryPusher:
                            "（想让它自动打就把 config.json 的 boss_action 改成 \"auto\"）")
             logger.warning("=" * 55)
             time.sleep(3.0)
+            return True
+
+        # BOSS 战参谋长模式 (`boss_action == "advisor"`)：不触碰鼠标/键盘/原生AUTO，仅实时刷新屏幕战术浮窗建议
+        if is_boss and self.boss_action == "advisor":
+            self.battle_mgr.advise_round(state, raw_img=raw_img, native_auto_active=(auto_status == 'ACTIVE'))
+            time.sleep(1.0)
             return True
 
         # 普通战斗：如果原生 AUTO 已经开启，直接观战！
@@ -849,9 +875,10 @@ class StoryPusher:
         # 首领战 (BOSS / LOCKED)：仅在确认是 BOSS 战且配置允许时接管出牌
         if is_boss:
             if self.boss_action == "auto":
-                is_story_mode = (self.config.get("mode") == "main_story")
-                logger.info(f"【BOSS战】首领战 -> 按 boss_action=auto **接管出牌** (allow_enhance={is_story_mode})...")
-                return self.battle_mgr.play_round(state, raw_img=raw_img, allow_enhance=is_story_mode)
+                # 110级/高难 BOSS 战允许打出達莉亞/羅斯薇瑟关键强化 Buff 卡（如綻放蓄勢/凝聚/凱爾肯）
+                allow_enh = True
+                logger.info(f"【BOSS战】首领战 -> 按 boss_action=auto **接管出牌** (allow_enhance={allow_enh})...")
+                return self.battle_mgr.play_round(state, raw_img=raw_img, allow_enhance=allow_enh)
             else:
                 logger.warning("【BOSS战】检测到当前为首领战且 boss_action!=auto，脚本等待玩家手动操作...")
                 time.sleep(2.0)

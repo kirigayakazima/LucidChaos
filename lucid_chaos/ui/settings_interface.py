@@ -374,10 +374,15 @@ class SettingsInterface(ScrollArea):
         # BOSS 行为
         card_boss = SettingCard(FIF.GAME, "首领战 (BOSS) 应对策略", "卡厄思梦境中首领战原生 AUTO 会被强制锁定，选择应对策略", group_battle)
         self.combo_boss = ComboBox(card_boss)
-        self.combo_boss.addItems(["全自动接管 (数字键出牌 + E结束回合)", "暂停交由手动 (弹出提醒并等待主人操作)"])
+        self.combo_boss.addItems([
+            "全自动接管 (数字键出牌 + E结束回合)",
+            "暂停交由手动 (弹出提醒并等待主人操作)",
+            "参谋长模式 (BOSS战实时浮窗出牌建议，由主人手动操作)",
+        ])
+        _boss_modes = ["auto", "pause", "advisor"]
         boss_act = self.config_data.get("main_story", {}).get("boss_action", "auto")
-        self.combo_boss.setCurrentIndex(0 if boss_act == "auto" else 1)
-        self.combo_boss.currentIndexChanged.connect(lambda idx: self._set_cfg(["main_story", "boss_action"], "auto" if idx == 0 else "pause"))
+        self.combo_boss.setCurrentIndex(_boss_modes.index(boss_act) if boss_act in _boss_modes else 0)
+        self.combo_boss.currentIndexChanged.connect(lambda idx: self._set_cfg(["main_story", "boss_action"], _boss_modes[idx]))
         card_boss.hBoxLayout.addWidget(self.combo_boss, 0)
         card_boss.hBoxLayout.addSpacing(16)
         group_battle.addSettingCard(card_boss)

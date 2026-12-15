@@ -433,7 +433,7 @@ class PathPlanner:
 
             # 当小地图模板漏识别(n1==EMPTY)时，用 3D 悬旗类型回填 n1 以激活启发式与 RL 选路
             if n1 == 'EMPTY' and matched_banner is not None:
-                _bmap = {'SWORD': 'BATTLE', 'FIRE': 'CAMP', 'QUESTION': 'UNKNOWN', 'ELITE': 'ELITE'}
+                _bmap = {'SWORD': 'SWORD', 'FIRE': 'FIRE', 'QUESTION': 'QUESTION', 'ELITE': 'FORBIDDEN_UNKNOWN'}
                 _bn = _bmap.get(matched_banner.get('type', ''), 'EMPTY')
                 if _bn != 'EMPTY':
                     n1 = _bn

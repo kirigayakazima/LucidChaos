@@ -47,6 +47,174 @@ class BattleManager:
     MAX_PLAY_PER_TURN = 10
     # 读不到技能费用时的保守门槛：技能一般是 4~5 点自我意識
     SKILL_MIN_EP = 4
+    _NON_BATTLE_TOKENS = (
+        "休息", "体息", "安全區域", "安全区", "冥想", "訓練", "訓鍊",
+        "無法使用", "无法使用", "德朗商店", "提煉", "提炼", "提烦",
+        "獨特卡牌平均", "独特卡牌平均", "使用商店", "信用點數", "信用点数",
+    )
+
+    def _analyze_hand_cards(
+        self, state: GameState, raw_img: np.ndarray, allow_enhance: bool = True, log_steps: bool = True
+    ) -> Tuple[list, bool, Optional[float], list, str]:
+        """
+        Inspect hand cards via OCR (with 1.5x upscaled fallback), 0-cost template check,
+        and <1ms tactical combo ordering.
+        Returns (sorted_cards, hand_known, hp_ratio, tac_notes, status) where status is
+        'ok' | 'dealing' | 'aborted'.
+        """
+        from types import SimpleNamespace
+        from .combat_planner import optimize_hand_order, parse_team_hp_ratio
+
+        h, w = raw_img.shape[:2]
+        crop_hand = raw_img[int(0.70 * h):int(0.96 * h), int(0.18 * w):int(0.82 * w)]
+        hand_ocr = list(self.ctx.vision.locate_all_texts(crop_hand, min_score=0.4) or [])
+        hand_corpus = " ".join((t.text or "") for t in hand_ocr)
+        if any(k in hand_corpus for k in self._NON_BATTLE_TOKENS):
+            if log_steps:
+                logger.warning(f"【战斗护栏】底栏扫描到非战斗词条 ({hand_corpus[:40]}) -> 中止出牌！")
+            return [], False, None, [], "aborted"
+
+        hand_count = None
+        for t in hand_ocr:
+            m = re.search(r'(\d{1,2})\s*/\s*(\d{1,2})', t.text or "")
+            if m:
+                first, second = int(m.group(1)), int(m.group(2))
+                if first == 0 and 1 <= second <= 12:
+                    return [], False, None, [], "dealing"
+                if 1 <= first <= 10 and second <= 12:
+                    hand_count = first
+                    break
+        hand_known = hand_count is not None
+        if not hand_known:
+            hand_count = self.MAX_HAND
+
+        # Upscaled 1.5x OCR fallback on fanned card titles when initial pass misses titles
+        title_hits = [
+            t for t in hand_ocr
+            if (getattr(t, "text", "") or "").strip()
+            and not re.fullmatch(r'[\d/\s]+', (getattr(t, "text", "") or "").strip())
+        ]
+        if len(title_hits) < 2:
+            zoom_crop = raw_img[int(0.68 * h):int(0.86 * h), int(0.15 * w):int(0.85 * w)]
+            if zoom_crop is not None and zoom_crop.size > 0:
+                zoomed = cv2.resize(zoom_crop, None, fx=1.5, fy=1.5, interpolation=cv2.INTER_CUBIC)
+                zoom_ocr = self.ctx.vision.locate_all_texts(zoomed, min_score=0.35) or []
+                x_shift = int(0.15 * w) - int(0.18 * w)
+                for zt in zoom_ocr:
+                    ztxt = (getattr(zt, "text", "") or "").strip()
+                    if not ztxt or re.fullmatch(r'[\d/\s]+', ztxt):
+                        continue
+                    hand_ocr.append(SimpleNamespace(
+                        text=ztxt,
+                        center=(zt.center[0] / 1.5 + x_shift, zt.center[1] / 1.5),
+                    ))
+
+        if log_steps:
+            logger.info(
+                f"【自动出牌】手牌数 = {hand_count}"
+                f"{'（OCR 读到）' if hand_known else '（读不到指示器 -> 按满 10 个编号兜底，空位无副作用）'}"
+                f"，每个编号按 {getattr(self.ctx.input, 'DIGIT_PRESS_TIMES', 2)} 下"
+            )
+
+        card_positions = []
+        for i in range(hand_count):
+            rx = 0.23 + i * (0.76 - 0.23) / max(1, hand_count - 1)
+            card_positions.append({
+                'index': i + 1,
+                'rx': rx,
+                'type': 'SKILL',
+                'priority': 50,
+                'cost': 1,
+                'title': ''
+            })
+
+        for t in hand_ocr:
+            text = t.text
+            cx_abs = (int(0.18 * w) + t.center[0]) / w
+            closest = min(card_positions, key=lambda c: abs(c['rx'] - cx_abs))
+
+            if any(k in text for k in ['攻擊', '攻击', '攻擎', '攻整', '子彈', '子弹', '破碎', '閃光', '闪光',
+                                       '承諾', '承诺', '片鱗', '片鳞', '爆破', '爆裂', '明滅', '明灭', '循環之刃', '循环之刃']):
+                closest['type'] = 'ATTACK'
+                closest['priority'] = 130
+                closest['title'] = text
+            elif any(k in text for k in ['强化', '強化', '回聲', '回声', '成對', '成对', '火焰之觸', '共鳴的火花', '凱爾肯', '花期', '綻放蓄勢']):
+                closest['type'] = 'ENHANCE'
+                closest['priority'] = 115 if allow_enhance else 10
+                closest['title'] = text
+            elif any(k in text for k in ['技能', '命運', '命运', '鬥志', '斗志', '永凍', '永冻', '凝聚', '花信', '護盾']):
+                closest['type'] = 'SKILL'
+                closest['priority'] = 60
+                closest['title'] = text
+
+        zero_idx = self.detect_zero_cost_cards(raw_img, card_positions)
+        for i in zero_idx:
+            c = next((x for x in card_positions if x['index'] == i), None)
+            if c is not None:
+                c['cost'] = 0
+                c['priority'] = 250 if c['type'] == 'ENHANCE' else 240
+                if log_steps:
+                    logger.info(f"【自动出牌】#{i} 识别为 **0 费** -> 排到最前面优先使用")
+
+        hp_ratio = parse_team_hp_ratio(getattr(state, "targets", None))
+        tac_notes = []
+        try:
+            card_positions, tac_notes = optimize_hand_order(
+                card_positions, hand_ocr, w, hp_ratio=hp_ratio, allow_enhance=allow_enhance
+            )
+            if tac_notes and log_steps:
+                hp_str = f"{int(hp_ratio * 100)}%" if hp_ratio is not None else "未知"
+                logger.info(f"【战术序列优化】HP={hp_str} | 命中连携: {', '.join(tac_notes)}")
+        except Exception as e:  # noqa: BLE001
+            logger.debug(f"【战术序列优化】跳过（忽略）: {e}")
+
+        sorted_cards = sorted(card_positions, key=lambda c: c['priority'], reverse=True)
+        return sorted_cards, hand_known, hp_ratio, tac_notes, "ok"
+
+    def advise_round(self, state: GameState, raw_img: Optional[np.ndarray] = None, native_auto_active: bool = False) -> dict:
+        """
+        Read-only Boss Advisor Mode (参谋长模式): analyzes hand, HP, and Boss mechanism
+        and updates overlay/console advice with ZERO clicks or keystrokes.
+        """
+        from .combat_planner import detect_boss_mechanic_advice, format_advisor_plan, parse_team_hp_ratio
+
+        if raw_img is None:
+            raw_img = self.ctx.capture.capture()
+        if raw_img is None:
+            return {}
+
+        text_corpus = " ".join(getattr(state, "raw_texts", None) or [])
+        sorted_cards, hand_known, hp_ratio, _, status = self._analyze_hand_cards(
+            state, raw_img, allow_enhance=True, log_steps=False
+        )
+        if status == "aborted":
+            return {}
+        if hp_ratio is None:
+            hp_ratio = parse_team_hp_ratio(getattr(state, "targets", None))
+
+        ranked_cards = [
+            c for c in sorted_cards
+            if hand_known or c.get("tactical_tag") or c.get("title") or c.get("cost") == 0
+        ]
+        boss_name, boss_tips = detect_boss_mechanic_advice(text_corpus, hp_ratio)
+        plan = format_advisor_plan(
+            ranked_cards, hp_ratio, boss_name, boss_tips, hand_known=hand_known, native_auto_active=native_auto_active
+        )
+
+        now = time.time()
+        last_sig = getattr(self, "_last_advisor_sig", "")
+        last_ts = getattr(self, "_last_advisor_ts", 0.0)
+        if plan["signature"] != last_sig or (now - last_ts) >= 6.0:
+            self._last_advisor_sig = plan["signature"]
+            self._last_advisor_ts = now
+            logger.info(f"【参谋长模式】{plan['title']}")
+            for ln in plan["summary_lines"]:
+                logger.info(f"【参谋长建议】  {ln}")
+
+        overlay = getattr(self.ctx, "overlay", None)
+        if overlay is not None and hasattr(overlay, "show_advisor_panel"):
+            overlay.show_advisor_panel(plan["title"], plan["summary_lines"], plan["card_markers"], duration=3.0)
+        return plan
 
     # -------------------------------------------------------------
     # 自我意識點數（EP）
@@ -808,6 +976,15 @@ class BattleManager:
             return True
 
         logger.info("【特殊战斗】检测到【自动战斗】带锁 (特殊/Boss场景，禁止原生Auto)！转入全自动智能出牌逻辑...")
+        non_battle_tokens = (
+            "休息", "体息", "安全區域", "安全区", "冥想", "訓練", "訓鍊",
+            "無法使用", "无法使用", "德朗商店", "提煉", "提炼", "提烦",
+            "獨特卡牌平均", "独特卡牌平均", "使用商店", "信用點數", "信用点数",
+        )
+        state_corpus = " ".join(getattr(state, "raw_texts", None) or [])
+        if any(k in state_corpus for k in non_battle_tokens):
+            logger.warning(f"【战斗护栏】检测到非战斗词条 -> 立即中止手动出牌，交回场景路由！")
+            return False
         logger.info(f"【智能出牌】执行出牌回合 (第 {self.round_count} 轮)...")
 
         # -------------------------------------------------------------
@@ -886,92 +1063,16 @@ class BattleManager:
         # -------------------------------------------------------------
         # 3. Hand Card Layout & Identification
         # -------------------------------------------------------------
-        crop_hand = raw_img[int(0.70 * h):int(0.96 * h), int(0.18 * w):int(0.82 * w)]
-        hand_ocr = self.ctx.vision.locate_all_texts(crop_hand, min_score=0.4)
+        sorted_cards, hand_known, _, _, status = self._analyze_hand_cards(
+            state, raw_img, allow_enhance=allow_enhance, log_steps=True
+        )
+        if status == "aborted":
+            return False
+        if status == "dealing":
+            logger.info("【智能出牌】当前手牌 00/10（开场动画/发牌中或敌方回合），等待手牌就绪...")
+            time.sleep(0.8)
+            return True
 
-        # 手牌数量：底部中间那个 `NN/10` 指示器（实测看到 `04/10`、`09/10`）。
-        # 老正则只认 `0[3-9]/10`，遇到 `04/10`、`10/10` 会漏 -> 手牌数退化成默认 5、按错编号。
-        # 现在用更宽松的 `(\d{1,2})\s*/\s*(\d{1,2})`，取前一个数当手牌数（上限 10）。
-        hand_count = None
-        for t in hand_ocr:
-            m = re.search(r'(\d{1,2})\s*/\s*(\d{1,2})', t.text or "")
-            if m:
-                first, second = int(m.group(1)), int(m.group(2))
-                if first == 0 and 1 <= second <= 12:
-                    logger.info("【智能出牌】当前手牌 00/10（开场动画/发牌中或敌方回合），等待手牌就绪...")
-                    time.sleep(0.8)
-                    return True
-                if 1 <= first <= 10 and second <= 12:
-                    hand_count = first
-                    break
-        hand_known = hand_count is not None
-        if not hand_known:
-            # 实测这个 `NN/10` 指示器 OCR 很不稳（同一帧被读成 `0/60`）。
-            # 安全兜底：**按满 10 个编号** —— 战斗界面里数字键只有「使用N號卡牌」一个含义，
-            # 空位/费用不够的按了都是空操作，所以不会出错，只是慢一点。
-            hand_count = self.MAX_HAND
-        logger.info(f"【自动出牌】手牌数 = {hand_count}"
-                    f"{'（OCR 读到）' if hand_known else '（读不到指示器 -> 按满 10 个编号兜底，空位无副作用）'}"
-                    f"，每个编号按 {getattr(self.ctx.input, 'DIGIT_PRESS_TIMES', 2)} 下")
-
-        card_positions = []
-        for i in range(hand_count):
-            rx = 0.23 + i * (0.76 - 0.23) / max(1, hand_count - 1)
-            card_positions.append({
-                'index': i + 1,
-                'rx': rx,
-                'type': 'SKILL',
-                'priority': 50,
-                'cost': 1,
-                'title': ''
-            })
-
-        for t in hand_ocr:
-            text = t.text
-            cx_abs = (int(0.18 * w) + t.center[0]) / w
-            closest = min(card_positions, key=lambda c: abs(c['rx'] - cx_abs))
-
-            # 费用：**0 费牌优先**是主人明确规则（"如果有0费的牌，优先使用，这个很重要"）。
-            # ⚠️ 卡牌费用数字是装饰字体，OCR（含放大后单独 OCR）实测**读不出来**，
-            #    所以这里只有"**0 费**"能可靠识别 —— 见 detect_zero_cost_cards()（模板匹配）。
-            #    其余费用按默认 1 点估算，靠 EP 预算兜住"买不起就别按"。
-            if any(k in text for k in ['攻擊', '攻击', '攻擎', '攻整', '子彈', '子弹', '破碎', '閃光', '闪光',
-                                       '承諾', '承诺', '片鱗', '片鳞', '爆破', '明滅', '明灭', '循環之刃', '循环之刃']):
-                closest['type'] = 'ATTACK'
-                closest['priority'] = 130
-                closest['title'] = text
-            elif any(k in text for k in ['强化', '強化', '回聲', '回声', '成對', '成对', '火焰之觸', '共鳴的火花', '凱爾肯']):
-                closest['type'] = 'ENHANCE'          # 默认不参与出牌；allow_enhance=True 时优先打出叠永久 buff
-                closest['priority'] = 115 if allow_enhance else 10
-                closest['title'] = text
-            elif any(k in text for k in ['技能', '命運', '命运', '鬥志', '斗志', '永凍', '永冻', '凝聚']):
-                closest['type'] = 'SKILL'
-                closest['priority'] = 60
-                closest['title'] = text
-
-        # 0 费牌识别（模板匹配）：命中就把它排到**最前面**并把费用记 0
-        zero_idx = self.detect_zero_cost_cards(raw_img, card_positions)
-        for i in zero_idx:
-            c = next((x for x in card_positions if x['index'] == i), None)
-            if c is not None:
-                c['cost'] = 0
-                c['priority'] = 250 if c['type'] == 'ENHANCE' else 240
-                logger.info(f"【自动出牌】#{i} 识别为 **0 费** -> 排到最前面优先使用")
-
-        # 战术序列优化器 (<1ms)：按 米卡(水之根源/水波/低血海浪) -> 羅斯薇瑟(循環之刃/劍之共鳴/光之劍路清手/明滅劍核爆) 排序
-        try:
-            from .combat_planner import optimize_hand_order, parse_team_hp_ratio
-            hp_ratio = parse_team_hp_ratio(getattr(state, "targets", None))
-            card_positions, tac_notes = optimize_hand_order(
-                card_positions, hand_ocr, w, hp_ratio=hp_ratio, allow_enhance=allow_enhance
-            )
-            if tac_notes:
-                hp_str = f"{int(hp_ratio * 100)}%" if hp_ratio is not None else "未知"
-                logger.info(f"【战术序列优化】HP={hp_str} | 命中连携: {', '.join(tac_notes)}")
-        except Exception as e:  # noqa: BLE001
-            logger.debug(f"【战术序列优化】跳过（忽略）: {e}")
-
-        sorted_cards = sorted(card_positions, key=lambda c: c['priority'], reverse=True)
         play_queue = []
         for c in sorted_cards:
             # 主人 2026/10/6 的出牌规则：

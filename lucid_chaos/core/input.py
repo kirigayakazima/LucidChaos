@@ -206,7 +206,7 @@ class InputController:
             raise ValueError(f"Target {target} does not have bbox or center.")
 
     def drag_client(self, start_cx: int, start_cy: int, end_cx: int, end_cy: int, steps: int = 15,
-                    duration: float = 0.3, label: Optional[str] = None):
+                    duration: float = 0.3, delay_after: Optional[float] = None, label: Optional[str] = None):
         """Perform a background swipe/drag operation."""
         if label and getattr(self, "overlay", None):
             try:
@@ -243,18 +243,21 @@ class InputController:
             end_lparam = self._make_lparam(wex, wey)
             time.sleep(0.05)
             win32gui.PostMessage(hwnd, win32con.WM_LBUTTONUP, 0, end_lparam)
-            time.sleep(0.1)
+            if delay_after is not None:
+                self._sleep_after(delay_after)
+            else:
+                time.sleep(0.1)
         except Exception as e:
             import logging
             logging.getLogger("Input").error(f"后台拖拽被拦截: {e}。请确保控制台是以【管理员身份运行】！")
 
     def drag_rel(self, s_rx: float, s_ry: float, e_rx: float, e_ry: float, steps: int = 15,
-                 duration: float = 0.3, label: Optional[str] = None):
+                 duration: float = 0.3, delay_after: Optional[float] = None, label: Optional[str] = None):
         """Drag between relative coordinates."""
         self.last_action = f"drag_rel({s_rx:.3f},{s_ry:.3f}->{e_rx:.3f},{e_ry:.3f}) {label or ''}".strip()
         scx, scy = self.window.rel_to_client(s_rx, s_ry)
         ecx, ecy = self.window.rel_to_client(e_rx, e_ry)
-        self.drag_client(scx, scy, ecx, ecy, steps=steps, duration=duration, label=label)
+        self.drag_client(scx, scy, ecx, ecy, steps=steps, duration=duration, delay_after=delay_after, label=label)
 
     def tap_action(self, action: str, delay_after: float = 0.3, label: Optional[str] = None) -> bool:
         """

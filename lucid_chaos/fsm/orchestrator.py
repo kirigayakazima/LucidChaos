@@ -87,7 +87,7 @@ class ChaosOrchestrator:
             from pathlib import Path as _Path
             self.fixture_collector = FixtureCollector(
                 _Path(__file__).resolve().parent.parent / "fixtures_auto",
-                max_files=int(debug_cfg.get("max_fixtures", 16)),
+                max_files=int(debug_cfg.get("max_fixtures", 64)),
                 stuck_threshold=int(debug_cfg.get("stuck_threshold", 4)),
             )
         else:
@@ -138,6 +138,7 @@ class ChaosOrchestrator:
         self._target_runs = 1 if self.run_mode == "single" else self.max_runs
         self._runs_completed = 0
         self._in_active_run = False
+        self._in_run_confirm_frames = 0
         self._run_finishing = False
         self._outer_hub_streak = 0
         self._last_route_name: str = ""
@@ -170,6 +171,22 @@ class ChaosOrchestrator:
                 self._speed_cooldown = 5      # 点过之后给游戏几帧时间去点亮图标
         except Exception as e:  # noqa: BLE001
             logger.debug(f"【常驻加速】检查失败（忽略）: {e}")
+
+    def _collect_outer_fixture(self, img, runner, mode_tag: str) -> None:
+        """Sample unique outer-game screens and stuck frames via FixtureCollector."""
+        if self.fixture_collector is None or img is None:
+            return
+        try:
+            phase = getattr(runner, "phase", "RUN")
+            scene_tag = getattr(runner, "last_scene_tag", mode_tag.upper())
+            self.fixture_collector.tick(
+                img,
+                decision=mode_tag,
+                route=f"{mode_tag}:{phase}",
+                screen=scene_tag,
+            )
+        except Exception:  # noqa: BLE001
+            pass
 
     def stop(self):
         """Stop orchestrator and release overlay."""
@@ -233,24 +250,28 @@ class ChaosOrchestrator:
         # Execution Routing based on Mode
         if self.mode == "daily" and self.daily_runner is not None:
             self.daily_runner.step(game_state)
+            self._collect_outer_fixture(img, self.daily_runner, "daily")
             if self.daily_runner.is_finished:
                 logger.info("【一键清日常】全部日常任务已安全执行完毕，自动停止。")
                 self.ctx.running = False
             return
         elif self.mode == "virtual_tactical" and self.vt_runner is not None:
             self.vt_runner.step(game_state)
+            self._collect_outer_fixture(img, self.vt_runner, "virtual_tactical")
             if self.vt_runner.is_finished:
                 logger.info("【虚拟战术模拟】全部体验关卡已安全通关并领奖，自动停止。")
                 self.ctx.running = False
             return
         elif self.mode == "hyperspace_basin" and self.hs_runner is not None:
             self.hs_runner.step(game_state)
+            self._collect_outer_fixture(img, self.hs_runner, "hyperspace_basin")
             if self.hs_runner.is_finished:
                 logger.info("【超空间流域】当前次元黄昏可刷关卡已全部处理完毕，自动停止。")
                 self.ctx.running = False
             return
         elif self.mode == "material_farm" and self.material_runner is not None:
             self.material_runner.step(game_state)
+            self._collect_outer_fixture(img, self.material_runner, "material_farm")
             if self.material_runner.is_finished:
                 logger.info("【刷材料】当前模擬戰鬥訓練刷取任务已完成，自动停止。")
                 self.ctx.running = False
@@ -366,6 +387,7 @@ class ChaosOrchestrator:
             if self._run_finishing or self._outer_hub_streak >= 1:
                 self._runs_completed += 1
                 self._in_active_run = False
+                self._in_run_confirm_frames = 0
                 self._run_finishing = False
                 self._outer_hub_streak = 0
                 logger.info(
@@ -393,8 +415,15 @@ class ChaosOrchestrator:
         if self.mode not in ("galaxy_disaster", "system_zero", "labyrinth"):
             return
         route = getattr(game_state, "route", None)
+        if route in self._OUTER_HUB_SCENES:
+            if not self._in_active_run:
+                self._in_run_confirm_frames = 0
+            return
         if route in self._IN_RUN_SCENES:
             if not self._in_active_run:
+                self._in_run_confirm_frames += 1
+                if self._in_run_confirm_frames < 3:
+                    return
                 LIVE_RUN_STATE.reset()
                 if hasattr(self, "path_planner") and self.path_planner is not None:
                     self.path_planner.reset_full_map_cache()

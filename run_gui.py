@@ -19,10 +19,15 @@ def ensure_admin():
         if os.environ.get("NO_ELEVATE"):
             return
         if not bool(ctypes.windll.shell32.IsUserAnAdmin()):
-            script = str(Path(__file__).resolve())
-            params = f'"{script}"'
+            if getattr(sys, "frozen", False):
+                params = ""
+                work_dir = str(Path(sys.executable).resolve().parent)
+            else:
+                script = str(Path(__file__).resolve())
+                params = f'"{script}"'
+                work_dir = str(root_dir)
             ret = ctypes.windll.shell32.ShellExecuteW(
-                None, "runas", sys.executable, params, str(root_dir), 1
+                None, "runas", sys.executable, params, work_dir, 1
             )
             # If ShellExecuteW triggered successfully, terminate non-elevated caller
             if ret > 32:
