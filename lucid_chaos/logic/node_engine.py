@@ -347,6 +347,9 @@ class NodeDecisionEngine:
                     self.ctx.input.tap_action("cancel", delay_after=0.8, label="【商店】ESC取消购买")
                     return True
 
+        # 跟踪获得装备/卡牌奖励分配同一幕停留轮数（必须在分支 1 卡牌领奖之前更新，防止上一幕残留 _evt_stuck>=2 误跳过新界面）
+        self._event_scene_same(raw_img)
+
         # -------------------------------------------------------------
         # 分支 1：卡牌奖励战斗员分配（「請選擇欲領取卡牌的戰鬥員」）
         # 特征：出现「欲領取卡牌」/「卡牌獎勵」/「欲領取」/「卡牌樊」等
@@ -708,8 +711,7 @@ class NodeDecisionEngine:
             time.sleep(0.5)
             return True
 
-        # 跟踪装备分配同一幕停留轮数（此前未调用 _event_scene_same 导致神话限制/满上限时死循环无法触发轮换与提炼脱困）
-        self._event_scene_same(raw_img)
+        # 已在函数入口通过 _event_scene_same(raw_img) 更新停留轮数
         eq_stuck = getattr(self, "_evt_stuck", 0)
         refine_crop = raw_img[int(0.88 * h):int(0.95 * h), int(0.58 * w):int(0.77 * w)]
         refine_hsv = cv2.cvtColor(refine_crop, cv2.COLOR_BGR2HSV) if refine_crop.size > 0 else None

@@ -634,7 +634,7 @@ class DailyTaskRunner:
 
     def _exit_to_lobby(self, log_prefix: str = "【日常】") -> None:
         self._exit_esc_count += 1
-        if self._exit_esc_count <= 2:
+        if self._exit_esc_count <= 2 or self._exit_esc_count % 4 == 0:
             logger.info(f"{log_prefix}当前不在大厅，按 ESC 返回上一层...")
             if self.ctx.input.send_key(win32con.VK_ESCAPE, delay_after=1.4, label=f"{log_prefix}ESC返回大厅"):
                 return
