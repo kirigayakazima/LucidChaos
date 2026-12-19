@@ -939,8 +939,9 @@ class BattleManager:
             self.ctx.input.tap_action("confirm", delay_after=1.1, label="【灵光展示】ENTER关闭")
             return True
         if self.is_equip_detail_popup(raw_img, state):
-            logger.info("【装备详情】play_round 检测到装备/属性详情弹窗 -> 按 ENTER 返回（绝不出牌）...")
-            self.ctx.input.tap_action("confirm", delay_after=1.1, label="【装备详情】ENTER返回")
+            # 实机实测(19:04)：该弹窗 ENTER 无效，ESC 一次即关闭
+            logger.info("【装备详情】play_round 检测到装备/属性详情弹窗 -> 按 ESC 返回（绝不出牌）...")
+            self.ctx.input.tap_action("cancel", delay_after=1.1, label="【装备详情】ESC返回")
             return True
         # 单场战斗熔断：round_count 只在结算界面重置；若同一场战斗连续执行 >200 轮（正常 3-8 轮）
         # 说明画面卡在战斗态空转（既未胜也未败）→ 记录告警并停止智能出牌，交由看门狗/主人处理。

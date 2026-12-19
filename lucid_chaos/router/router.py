@@ -888,9 +888,11 @@ class SceneRouter:
             _equip_detail_hit = False
         if _equip_detail_hit:
             self._record(state, "safety:equip_detail_return")
-            logger.info("【装备详情】检测到装备/属性详情弹窗（獨特卡牌平均費用+攻擎力/防力+返回）-> 按 ENTER 返回...")
-            if not self.ctx.input.tap_action("confirm", delay_after=1.1, label="【装备详情】ENTER返回"):
-                self.ctx.input.tap_action("cancel", delay_after=1.0, label="【装备详情】ESC返回")
+            # 2026/12/19 19:04 实机实测：该弹窗 ENTER 按 10 次画面不变；**ESC 一次即关闭**
+            #（关闭后露出战后/事件结算画面）。底部左侧「返回」提示即 ESC。
+            logger.info("【装备详情】检测到装备/属性详情弹窗（獨特卡牌平均費用+攻擎力/防力+返回）-> 按 ESC 返回...")
+            if not self.ctx.input.tap_action("cancel", delay_after=1.1, label="【装备详情】ESC返回"):
+                self.ctx.input.click_rel(0.127, 0.983, delay_after=1.1, label="【装备详情】点击返回")
             return True
 
         # -------------------------------------------------------------
