@@ -827,6 +827,16 @@ class SceneRouter:
             and t.center_rel[1] >= 0.85
             for t in (ocr_targets or [])
         ) or any(w in text_corpus for w in ["關閉視窗", "关闭视窗", "點擊畫面可關閉", "点击画面可关闭"])
+        # 2026/12/19 17:58 实机：事件奖励「纯白記憶」说明弹窗底部关闭提示 OCR 残字严重——
+        #   「點龄书面可閣阴祖窗」「點書面可鼠閣褐窗」「订閣祖窗」（都 ry≈0.99 底部居中）。
+        # 原规则未命中 → 卡死守卫空等 12 秒才 ESC。补充残字变体（都要求位于底部 ry>=0.85）。
+        if not has_close_window_text:
+            _close_frag = ("點龄书", "點書面", "点书面", "點擊书", "关閉祖窗", "關閉祖窗", "關閉褐窗", "可閣阴祖", "可鼠閣", "阁祖窗", "閣祖窗", "閣褐窗", "阴祖窗")
+            has_close_window_text = any(
+                any(w in (getattr(t, "text", "") or "") for w in _close_frag)
+                and getattr(t, "center_rel", (0.5, 0.0))[1] >= 0.85
+                for t in (ocr_targets or [])
+            )
 
         has_bottom_enter_center = any(
             (getattr(t, "text", "") or "").strip().upper() == "ENTER"
