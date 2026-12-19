@@ -428,8 +428,37 @@ def main():
         collect_frame(p, forced_scene=None, trust_threshold=60.0)
 
     # 4. fixtures_auto (人工确认标签优先，其余走分类器)
+    # 2026/12/19 训练素材卫生（审计实锤）：fixtures_auto 的目录/文件名是**当时的路由结果**自动写的，
+    # 曾把名册→肉鸽选路、治療中心→BATTLE、精神异常→VICTORY_SETTLEMENT，错误标签会回流污染训练。
+    # 规则：
+    #   a) 隔离清单 runs/fixtures_quarantine_manifest.json 里的文件永不进入训练集（即使被重新放回也跳过）；
+    #   b) 只有 AUTO_GT 人工确认过的条目直接用其标签；未确认的自动取证帧不再无脑信任：
+    #      - 若标签不在 14 类中文场景集合里（如 "靈光一閃選牌"/"治療中心"/"-" 等 route 值）直接跳过；
+    #      - 否则必须经过独立分类器复核且 score>=trust_threshold 且 margin>=10 才采用**分类器结论**，
+    #        不采用文件名里的 route 标签（防止错误路由标签洗白成训练标签）。
+    _quarantine_names = set()
+    try:
+        import json as _json
+        _qm = ROOT / "runs" / "fixtures_quarantine_manifest.json"
+        if _qm.exists():
+            _quarantine_names = {str(e.get("original_name")) for e in _json.loads(_qm.read_text(encoding="utf-8")).get("files", [])}
+    except Exception as _e:  # noqa: BLE001
+        print(f"[WARN] 读取隔离清单失败（仍会跳过明显脏样本）: {_e}")
+    _auto_skipped_quarantine, _auto_used_gt, _auto_classified = 0, 0, 0
     for p in sorted((ROOT / "lucid_chaos" / "fixtures_auto").glob("*.png")):
-        collect_frame(p, forced_scene=AUTO_GT.get(p.name))
+        if p.name in _quarantine_names:
+            _auto_skipped_quarantine += 1
+            continue
+        gt = AUTO_GT.get(p.name)
+        if gt == "__SKIP__":
+            continue
+        if gt:
+            _auto_used_gt += 1
+            collect_frame(p, forced_scene=gt)
+        else:
+            _auto_classified += 1
+            collect_frame(p, forced_scene=None)
+    print(f"[fixtures_auto 卫生] 隔离跳过={_auto_skipped_quarantine} 人工GT采用={_auto_used_gt} 独立分类器复核={_auto_classified}")
 
     # 5. artifact directory screenshots (to boost rarer scenes like BATTLE/CUTSCENE/HOME)
     art_dir = ART_DIR
