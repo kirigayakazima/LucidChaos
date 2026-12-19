@@ -67,7 +67,7 @@ class BattleManager:
 
         h, w = raw_img.shape[:2]
         crop_hand = raw_img[int(0.70 * h):int(0.96 * h), int(0.18 * w):int(0.82 * w)]
-        hand_ocr = list(self.ctx.vision.locate_all_texts(crop_hand, min_score=0.4) or [])
+        hand_ocr = list(self.ctx.vision.locate_all_texts(crop_hand, min_score=0.35) or [])
         hand_corpus = " ".join((t.text or "") for t in hand_ocr)
         if any(k in hand_corpus for k in self._NON_BATTLE_TOKENS):
             if log_steps:
@@ -94,20 +94,28 @@ class BattleManager:
             if (getattr(t, "text", "") or "").strip()
             and not re.fullmatch(r'[\d/\s]+', (getattr(t, "text", "") or "").strip())
         ]
-        if len(title_hits) < 2:
-            zoom_crop = raw_img[int(0.68 * h):int(0.86 * h), int(0.15 * w):int(0.85 * w)]
-            if zoom_crop is not None and zoom_crop.size > 0:
-                zoomed = cv2.resize(zoom_crop, None, fx=1.5, fy=1.5, interpolation=cv2.INTER_CUBIC)
-                zoom_ocr = self.ctx.vision.locate_all_texts(zoomed, min_score=0.35) or []
-                x_shift = int(0.15 * w) - int(0.18 * w)
-                for zt in zoom_ocr:
-                    ztxt = (getattr(zt, "text", "") or "").strip()
-                    if not ztxt or re.fullmatch(r'[\d/\s]+', ztxt):
-                        continue
-                    hand_ocr.append(SimpleNamespace(
-                        text=ztxt,
-                        center=(zt.center[0] / 1.5 + x_shift, zt.center[1] / 1.5),
-                    ))
+        # 2026/12/19 Boss 战实锤：原版只在 title_hits<2 时做 1.5x/min_score0.35 兜底，
+        # 而 Boss 战手牌标题普遍 OCR 置信度 0.30~0.38（放大 2x 后「片鳞：明/凱爾肯的使徒」全可读），
+        # 导致整场盲打「1~10 全 SKILL」。改为：始终做 2x 放大 OCR（min_score=0.30），
+        # 合并去重结果（位置换算回原图坐标）。宁可多花一次 OCR，也不能在 Boss 战盲出牌。
+        _zoom_scale = 2.0
+        zoom_crop = raw_img[int(0.68 * h):int(0.94 * h), int(0.15 * w):int(0.85 * w)]
+        if zoom_crop is not None and zoom_crop.size > 0:
+            zoomed = cv2.resize(zoom_crop, None, fx=_zoom_scale, fy=_zoom_scale, interpolation=cv2.INTER_CUBIC)
+            zoom_ocr = self.ctx.vision.locate_all_texts(zoomed, min_score=0.30) or []
+            x_shift = int(0.15 * w) - int(0.18 * w)
+            _seen_titles = {(getattr(t, "text", "") or "").strip() for t in hand_ocr}
+            for zt in zoom_ocr:
+                ztxt = (getattr(zt, "text", "") or "").strip()
+                if not ztxt or re.fullmatch(r'[\d/\s]+', ztxt):
+                    continue
+                if ztxt in _seen_titles:
+                    continue
+                _seen_titles.add(ztxt)
+                hand_ocr.append(SimpleNamespace(
+                    text=ztxt,
+                    center=(zt.center[0] / _zoom_scale + x_shift, zt.center[1] / _zoom_scale),
+                ))
 
         if log_steps:
             logger.info(

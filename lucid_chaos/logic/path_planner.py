@@ -118,23 +118,25 @@ class PathPlanner:
             }, False
         if hp is None or hp >= 0.65:
             hp_str = f"{hp*100:.0f}%" if hp is not None else "未知(默认健康)"
-            logger.info(f"【智能自适应选路】当前血线健康 (HP≈{hp_str}) -> 切换【商店+事件+战斗刷装】均衡权重")
+            # 2026/12/19 LV130 调优：高难下压力累积比多打一场更重要，营地(可冥想降压+休息回血)
+            # 权重高于普通战斗，精英(FORBIDDEN_UNKNOWN)从 +45 改为强负分——健康血线也不再主动碰精英。
+            logger.info(f"【智能自适应选路】当前血线健康 (HP≈{hp_str}) -> 切换【压力优先：营地+事件】权重")
             return {
-                'FIRE_SHOP': 120.0,
-                'QUESTION': 105.0,
-                'SWORD': 85.0,
-                'FIRE': 75.0,
+                'FIRE_SHOP': 140.0,
+                'FIRE': 130.0,
+                'QUESTION': 110.0,
+                'SWORD': 60.0,
                 'EMPTY': -100.0,
-                'FORBIDDEN_UNKNOWN': 45.0,
+                'FORBIDDEN_UNKNOWN': -200.0,
             }, True
-        logger.info(f"【智能自适应选路】当前血线中等 (HP≈{hp*100:.0f}%) -> 切换【稳健事件+商店】权重")
+        logger.info(f"【智能自适应选路】当前血线中等 (HP≈{hp*100:.0f}%) -> 切换【压力优先：营地+事件】权重")
         return {
-            'FIRE_SHOP': 115.0,
+            'FIRE_SHOP': 140.0,
+            'FIRE': 130.0,
             'QUESTION': 110.0,
-            'FIRE': 95.0,
-            'SWORD': 50.0,
+            'SWORD': 40.0,
             'EMPTY': -100.0,
-            'FORBIDDEN_UNKNOWN': -400.0,
+            'FORBIDDEN_UNKNOWN': -600.0,
         }, False
 
     @classmethod

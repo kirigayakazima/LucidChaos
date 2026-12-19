@@ -158,6 +158,22 @@ class SceneRouter:
         """真正的路由主体：dispatch 与 dispatch_frame 共用。"""
 
         # -------------------------------------------------------------
+        # 压力风险追踪（2026/12/19 LV130 实锤）：战后崩溃画面显示
+        # 「米卡的不安：牌組中移除自身卡牌時，自身壓力增加4」——删牌会涨压力。
+        # 一旦 OCR 在任意画面读到该负面状态/精神异常预警，标记本局为压力风险，
+        # 后续自动删牌一律跳过（见 is_remove_card_screen 的 delete_stress_guard）。
+        # -------------------------------------------------------------
+        try:
+            _stress_kws = ("精神嚴重", "精神严重", "精神崩潰", "精神崩溃", "觸發精神異常", "触发精神异常")
+            _debuff_hit = any(w in text_corpus for w in ("不安", "壓力增加", "压力增加", "壓力+", "压力+")) and any(
+                w in text_corpus for w in ("壓力", "压力", "精神", "牌組", "牌组", "移除", "崩潰", "崩溃"))
+            if not getattr(self, "_stress_risk_seen", False) and (_debuff_hit or any(w in text_corpus for w in _stress_kws)):
+                self._stress_risk_seen = True
+                logger.warning("【压力风险】OCR 读到精神/压力负面状态 -> 本局标记为压力风险，自动删牌将被禁止")
+        except Exception:  # noqa: BLE001
+            pass
+
+        # -------------------------------------------------------------
         # Universal Safety Check: 过渡/全黑帧（进出关卡、剧情的淡入淡出）
         # 黑屏时所有评估器都是 0 分，防抖会沿用上一帧场景，于是"拿旧场景在黑屏上乱点"
         # （真机踩到：黑屏上拖动地图，直到看门狗 20 秒超时 ESC）。这里直接跳过，等画面恢复。
@@ -915,11 +931,26 @@ class SceneRouter:
                     self.ctx.input.send_key(KEYS["F1"], delay_after=1.2, label=f"{reason_label}(F1)")
                 return True
 
-            auto_delete = self.config.get("path_planning", {}).get("shop_auto_delete_card", True)
+            _pp_cfg = self.config.get("path_planning", {}) or {}
+            auto_delete = _pp_cfg.get("shop_auto_delete_card", True)
             if not auto_delete:
                 logger.info("【卡牌移除】根据配置已禁用自动删牌 -> 安全退出删牌...")
                 self._record(state, "safety:card_removal_skip")
                 return _exit_remove_screen("【删牌】禁用跳过")
+            # 压力风险护栏（2026/12/19）：米卡「不安」使删牌全队压力+4，压力爆表会全队精神崩溃
+            # 且存档转损伤资料。读到风险状态后禁止再删；并限制单局自动删牌次数（默认 -1 不限制）。
+            if bool(_pp_cfg.get("delete_stress_guard", True)) and getattr(self, "_stress_risk_seen", False):
+                logger.warning("【卡牌移除】压力风险状态生效 -> 跳过删牌（避免删牌+压力导致全队崩溃）")
+                self._record(state, "safety:card_removal_stress_skip")
+                return _exit_remove_screen("【删牌】压力风险跳过")
+            try:
+                _max_del = int(_pp_cfg.get("max_auto_deletions", -1))
+            except Exception:  # noqa: BLE001
+                _max_del = -1
+            if _max_del >= 0 and getattr(self, "_run_remove_count", 0) >= _max_del:
+                logger.info(f"【卡牌移除】已达单局自动删牌上限 {_max_del} -> 跳过删牌，优先保压力与存档")
+                self._record(state, "safety:card_removal_cap_skip")
+                return _exit_remove_screen("【删牌】上限跳过")
 
             # FSM 状态 1：检查左侧可见角色的 pt 记忆容量（如 160/140pt）与米卡位置
             top_pt = None
@@ -1050,6 +1081,7 @@ class SceneRouter:
             logger.info("【卡牌移除】按 ENTER 确认移除该卡牌（官方：ENTER 移除）...")
             if not self.ctx.input.tap_action("confirm", delay_after=1.5, label="【删牌】ENTER确认移除"):
                 self.ctx.input.click_area_rel(0.84, 0.88, 0.96, 0.94, delay_after=1.5, label="【删牌】点击移除按钮")
+            self._run_remove_count = getattr(self, "_run_remove_count", 0) + 1
             return True
 
         # -------------------------------------------------------------
@@ -1604,6 +1636,8 @@ class SceneRouter:
                         from ..core.sample_logger import SAMPLE_LOGGER
                         preset_name = str((self.config.get("build_preferences", {}) or {}).get("preset", "rossweisse_flash"))
                         SAMPLE_LOGGER.new_run(mode="galaxy_disaster", level=cur_lv, preset=preset_name)
+                        self._stress_risk_seen = False
+                        self._run_remove_count = 0
                         if getattr(self, "story_pusher", None) and getattr(self.story_pusher, "node_engine", None):
                             self.story_pusher.node_engine.econ.reset()
                     except Exception:  # noqa: BLE001
@@ -1640,6 +1674,8 @@ class SceneRouter:
                     from ..core.sample_logger import SAMPLE_LOGGER
                     preset_name = str((self.config.get("build_preferences", {}) or {}).get("preset", "rossweisse_flash"))
                     SAMPLE_LOGGER.new_run(mode="galaxy_disaster", level=cur_lv, preset=preset_name)
+                    self._stress_risk_seen = False
+                    self._run_remove_count = 0
                     if getattr(self, "story_pusher", None) and getattr(self.story_pusher, "node_engine", None):
                         self.story_pusher.node_engine.econ.reset()
                 except Exception:  # noqa: BLE001
