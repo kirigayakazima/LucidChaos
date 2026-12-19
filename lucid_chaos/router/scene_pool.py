@@ -136,12 +136,13 @@ class ScenePoolClassifier:
                     score = min(100.0, score + b_boost)
                     det["yolo_box_boost"] = b_boost
                 yp = yolo_probs.get(scene_type.name, 0.0)
-                if score > 0.0 and yp >= 0.50:
-                    score = min(100.0, score + 20.0 * yp)
+                # 2026/12/19 P0（vision-router-audit 实锤）：YOLO 只做否决/诊断，不再给任何规则分加分、
+                # 也不再在规则分不足时"rescure 到 68 分"强行放行。
+                # 证据：现权重对末段名册帧 top1 仅 TREATMENT_CENTER 0.27 / CUTSCENE_DIALOG 0.14，
+                # 但 `+20*yp` 与 `yp>=0.85` rescue 仍能单票催票；而 YOLO 仅辅助，误判代价高于收益。
+                # 保留 yolo_prob 写入 details 供日志/取证诊断。
+                if score > 0.0 and yp > 0.0:
                     det["yolo_prob"] = round(yp, 3)
-                elif max_rule_score < self.min_threshold and scene_type in rescue_allow and yp >= 0.85:
-                    score = round(min(68.0, yp * 72.0), 1)
-                    det["yolo_rescue"] = round(yp, 3)
             scored.append((scene_type, score, det))
             scores_map[scene_type.value] = round(score, 1)
 
@@ -175,8 +176,10 @@ class ScenePoolClassifier:
                 details=best_det
             )
 
-        # Condition B: High absolute score (>= 80.0) wins directly
-        if best_score >= 80.0:
+        # Condition B（2026/12/19 P0 收紧，vision-router-audit 实锤）：原 `best>=80` 直接放行绕过 min_margin，
+        # 使 min_margin=15 名存实亡（并列 80/80 也会放行）。现在高置信也必须保持最低分差；
+        # 只在 best>=95 且 margin>=5（绝对优势）时才豁免分差，其余一律走 A/C 或回落 UNKNOWN。
+        if best_score >= 80.0 and (margin >= self.min_margin or (best_score >= 95.0 and margin >= 5.0)):
             self._last_stable_scene = best_scene
             self._last_stable_time = time.time()
             self._jitter_count = 0
@@ -210,19 +213,21 @@ class ScenePoolClassifier:
                 details={"debounced": True}
             )
 
-        # 分数够但分差不足 -> 直接采用最强候选（不再抱住过期场景）
+        # 分数够但分差不足（best>=threshold 且 margin<min_margin）→ 2026/12/19 P0 门控：
+        # 不再"直接采用最强候选"。审计实锤：名册/档案帧（STAGE_MAP 60 / DREAM_MODE 60 并列，margin=0）
+        # 会靠这条低分差直通被采纳并触发错误动作。现在统一回落 UNKNOWN（零动作、等待画面稳定/下一帧），
+        # 只有 A/B 的"足够分 + 足够分差"才放行动作。
         if best_score >= self.min_threshold:
-            self._last_stable_scene = best_scene
-            self._last_stable_time = time.time()
+            self._last_stable_scene = SceneType.UNKNOWN
             self._jitter_count = 0
             return SceneResult(
-                scene=best_scene,
+                scene=SceneType.UNKNOWN,
                 confidence=best_score,
                 second_scene=second_scene,
                 second_score=second_score,
                 margin=margin,
                 all_scores=scores_map,
-                details={**best_det, "low_margin": round(margin, 1)}
+                details={**best_det, "reason": "low_margin", "low_margin": round(margin, 1)}
             )
 
         # Fallback to UNKNOWN

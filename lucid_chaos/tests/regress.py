@@ -57,6 +57,12 @@ CASES = [
      "肉鸽选路（亮）"),
     ("rogue_map_dim", "rogue_map_dim.png", "肉鸽选路", "【肉鸽选路】第 1 条路线", "ok",
      "肉鸽选路（压暗过渡帧，靠青色面板占比兜底）"),
+    ("roster_grid_not_route_map", "roster_grid_151639.png", "__ANY__", "返回(ESC)", "ok",
+     "2026/12/19 路由门控：战斗员名册（一排角色名）曾被青色单票送进肉鸽选路→按1/2盲按3分钟。现必须被硬否决，不得路由为肉鸽选路且不发任何选路按键"),
+    ("hero_profile_not_route_map", "hero_profile_151853.png", "__ANY__", "返回(ESC)", "ok",
+     "2026/12/19 路由门控：角色档案/商紀页（診断名/未知/尚未經此等）曾被误判肉鸽选路。现必须被硬否决→UNKNOWN + roster ESC 安全返回，零选路动作"),
+    ("hero_profile_stuck4_not_route_map", "hero_profile_151908_stuck4.png", "__ANY__", "返回(ESC)", "ok",
+     "2026/12/19 路由门控：角色档案页 stuck4 帧不得路由为肉鸽选路，仅允许 roster ESC 安全返回/零选路动作"),
     ("stage_map_chapter1", "stage_map_chapter1.png", "外层选关", "【外层选关】", "ok",
      "外侧选关（雪白大地图 + 一排关卡徽章；曾被'剧情对白演出'抢走路由去点屏幕中央）"),
     ("stage_map_drawer", "stage_map_drawer.png", "外层选关", "【关卡详情】", "ok",
@@ -313,6 +319,14 @@ def main(argv):
             if not has_k3 or has_click:
                 failed += 1
                 rows.append((name + "_hotkey_first", "FAIL", got_route, f"未纯键盘进入德朗商店: {ctx.input.calls}", "ok", "营地进德朗商店必须优先按 3 键且无多余鼠标点击"))
+        if name in ("roster_grid_not_route_map", "hero_profile_not_route_map", "hero_profile_stuck4_not_route_map"):
+            # 路由门控：不得判为肉鸽选路；不得有任何选路数字键(1/2/3)或抽牌/选路点击；允许 roster ESC 安全返回
+            route_map_hit = got_route == "肉鸽选路"
+            bad_digit = any(c[0] == "send_key" and c[1] in (0x31, 0x32, 0x33, 0x34) for c in ctx.input.calls)
+            bad_click = any(c[0].startswith("click_") for c in ctx.input.calls)
+            if route_map_hit or bad_digit or bad_click:
+                failed += 1
+                rows.append((name + "_gate", "FAIL", got_route, f"仍触发选路/误操作: {ctx.input.calls}", "ok", "名册/档案帧必须零选路动作"))
         if name == "epiphany_hero_select":
             has_tap = any(c[0] == "tap_card" for c in ctx.input.calls)
             has_confirm = any(c[0] == "tap_action" and c[1] == "confirm" for c in ctx.input.calls)

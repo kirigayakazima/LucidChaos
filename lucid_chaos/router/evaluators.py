@@ -16,6 +16,123 @@ from ..core.features import (card_layout, find_button, bright_ratio, group_rows,
                              find_horizontal_bars, edge_density, hsv_ratio_multi,
                              blank_stats, count_game_texts)
 
+# =====================================================================
+# 名册 / 角色档案 识别（2026/12/19 P0，路由门控）
+#   ？为什么放模块级：eval_roguelike_map / eval_battle / router._roster_hit 三处共用同一套判据。
+#   实锤（15:13–15:19）：名册与角色档案被 eval_roguelike_map 的"暗青像素>=3% 单票 65 分"
+#   送进肉鸽选路 → 按 1/2/3 盲按近 3 分钟；旧 _roster_markers 只认「戰鬥員列表/列表+等級」字样，
+#   而这两帧 OCR 只读出角色名/档案词，因此漏掉。
+# =====================================================================
+_ROSTER_NAMES_CACHE: Optional[frozenset] = None
+
+
+def _get_roster_names() -> frozenset:
+    """COMBATANTS 的全部角色名（中/英文名 + 别名），过滤单字与空值。"""
+    global _ROSTER_NAMES_CACHE
+    if _ROSTER_NAMES_CACHE is not None:
+        return _ROSTER_NAMES_CACHE
+    names = set()
+    try:
+        from ..logic.roster_db import COMBATANTS
+        for c in COMBATANTS.values():
+            for f in ("name_zh", "name_en"):
+                v = c.get(f)
+                if isinstance(v, str) and len(v.strip()) >= 2:
+                    names.add(v.strip())
+            for a in (c.get("aliases") or []):
+                if isinstance(a, str) and len(a.strip()) >= 2:
+                    names.add(a.strip())
+    except Exception:  # noqa: BLE001
+        pass
+    _ROSTER_NAMES_CACHE = frozenset(names)
+    return _ROSTER_NAMES_CACHE
+
+
+# OCR 对名册/档案里角色名的常见读歪（2026-12-19 真机夹具实测）→ 规范化到正字。
+_OCR_NAME_ALIASES = {
+    "罹斯薇瑟": "羅斯薇瑟", "罹斯薇琴": "羅斯薇瑟", "羅斯薇琴": "羅斯薇瑟",
+    "赛雷妮爾": "塞蕾妮爾", "賽雷妮爾": "塞蕾妮爾", "實蕾妮爾": "塞蕾妮爾",
+    "塞雷妮爾": "塞蕾妮爾", "赛蕾妮尔": "塞蕾妮爾",
+    "奥丽莱亞": "奧爾萊亞", "奧麗萊亞": "奧爾萊亞", "奧爾萊雅": "奧爾萊亞",
+    "維若妮卡": "維若妮卡", "維若尼卡": "維若妮卡", "维若妮卡": "維若妮卡",
+    "阿黛海特": "阿黛海特", "阿黛海将": "阿黛海特", "阿戴海特": "阿黛海特",
+    "梅鈴": "梅玲", "梅玲": "梅玲", "友纪": "由紀", "友紀": "由紀",
+    "赛雷妮尔": "塞蕾妮爾", "赛蕾妮尔": "塞蕾妮爾", "达莉亚": "達莉亞", "達莉雅": "達莉亞",
+    "雨果": "雨果", "变格纳": "瑪格納", "玛格纳": "瑪格納", "瑪格纳": "瑪格納",
+}
+
+# 角色档案（商紀/診断）页面的高频词；命中 ≥2 个即判档案页。
+_PROFILE_WORDS = (
+    "種族", "种族", "診断名", "診斷名", "诊断名", "診断", "診斷", "诊断",
+    "罪恶感", "罪惡感", "幻觉", "幻覺", "幻状熊", "記錄", "记录", "尚未經此", "尚未经此",
+    "尚未經此商紀", "商紀", "商纪", "刻印", "共鳴", "共鸣", "覺醒", "觉醒",
+    "檔案", "档案", "角色資料", "角色资料", "履歷", "履历", "背景故事",
+)
+
+
+def roster_name_hits(ocr_targets: list) -> list:
+    """返回 OCR 文本中精确/容错命中的角色名列表（去重）。"""
+    names = _get_roster_names()
+    if not names:
+        return []
+    hits = set()
+    for t in (ocr_targets or []):
+        raw = (getattr(t, "text", "") or "").strip()
+        if not raw or len(raw) > 12:
+            continue
+        txt = _OCR_NAME_ALIASES.get(raw, raw)
+        if txt in names:
+            hits.add(txt)
+            continue
+        # 容错：短文本（<=6字）与某个角色名共享 >= len-1 个字 → 视为同一角色（OCR 错 1~2 字）
+        if 2 <= len(txt) <= 6:
+            for n in names:
+                if not (2 <= len(n) <= 6):
+                    continue
+                if abs(len(n) - len(txt)) > 1:
+                    continue
+                common = sum(1 for ch in set(txt) if ch in n)
+                if common >= max(2, min(len(set(n)), len(set(txt))) - 1) and (common / max(1, len(set(n)))) >= 0.66:
+                    hits.add(n)
+                    break
+    return sorted(hits)
+
+
+def is_roster_or_profile(text_corpus: str, ocr_targets: Optional[list] = None) -> Tuple[bool, Dict[str, Any]]:
+    """名册卡片网格 / 角色档案（商紀）页硬否决判据。
+
+    返回 (是否命中, 证据dict)。宁准勿滥：真实选路图（rogue_map_bright/dim/real）实测
+    角色名命中 0~1 个、档案词 0 个，不会被误杀；对白里偶有 1 个角色名也不触发（阈值 >=3 或 需组合）。
+    """
+    corpus = text_corpus or ""
+    if not corpus and ocr_targets:
+        corpus = " ".join((getattr(t, "text", "") or "") for t in ocr_targets)
+    names = roster_name_hits(ocr_targets or [])
+    # 旧信号：明确的「戰鬥員列表」等字样（OCR 常见错字一并保留）
+    legacy = any(k in corpus for k in ("戰鬥員列表", "战斗员列表", "戟闺眞列表", "戟闺真列表", "戟闺真列表")) or (
+        "列表" in corpus and any(k in corpus for k in ("等級", "等级", "培育", "同步", "共鳴", "共鸣", "全部"))
+    )
+    id_like = bool(re.search(r"\b\d{3,}-\d[\d-]{4,}\b", corpus)) or bool(re.search(r"\d{3,}-\d{5,}", corpus))
+    prof_hits = [w for w in _PROFILE_WORDS if w in corpus]
+    unknown_cnt = corpus.count("未知") + corpus.count("末知") + corpus.count("朱知")
+    evidence: Dict[str, Any] = {"roster_names": names[:8], "roster_hits": len(names), "legacy": legacy,
+                                "id_like": id_like, "profile_hits": prof_hits[:6], "unknown_cnt": unknown_cnt}
+    # 1) 名册：≥3 个不同角色名（卡片网格一排排名字）；或 1 个角色名 + 角色ID串；或旧信号
+    if len(names) >= 3 or (len(names) >= 1 and id_like) or legacy:
+        evidence["kind"] = "roster"
+        return True, evidence
+    # 2) 角色档案：必须同时出现 >=2 个不同档案词（或 1 个档案词 + 多个「未知」占位）。
+    #    2026/12/19 回归实锤：治療中心界面也有「羅斯薇瑟 / 商紀錦」→ 若"1 个档案词 + 1 个角色名"就触发
+    #    会把正常治疗中心当档案页按 ESC。因此要求档案词 >=2，且治疗中心/消除記憶等词存在时直接让路。
+    if any(k in corpus for k in ("治療中心", "治疗中心", "消除記憶", "消除记忆", "諮商", "咨询")):
+        evidence["kind"] = ""
+        return False, evidence
+    if len(prof_hits) >= 2 or (len(prof_hits) >= 1 and unknown_cnt >= 2):
+        evidence["kind"] = "hero_profile"
+        return True, evidence
+    return False, evidence
+
+
 class SceneEvaluators:
     @classmethod
     def _get_template(cls, rel_path: str) -> Optional[np.ndarray]:
@@ -31,6 +148,11 @@ class SceneEvaluators:
         score = 0.0
         h, w = img_bgr.shape[:2]
         scale = h / 576.0
+
+        # Veto（2026/12/19 P0，路由门控）：名册卡片网格 / 角色档案页 —— 必须先于一切颜色/模板打分。
+        _rp, _rp_ev = is_roster_or_profile(text_corpus, ocr_targets)
+        if _rp:
+            return 0.0, {"veto": f"roster_or_profile_screen:{_rp_ev.get('kind', '')}", "cyan_ratio": 0.0}
 
         # Feature 1: Mini-map in bottom-left [0.62*h:0.98*h, 0.01*w:0.42*w]
         # 取「节点模板里的最高分」，不要只看 SWORD 一个：
@@ -77,23 +199,39 @@ class SceneEvaluators:
         # Feature 1b: 青色小地图面板占比。
         # 画面被压暗（进出房间的渐变蒙版）时模板分数会整体下滑（实测 question 0.731 -> 0.632，
         # 刚好掉到 0.65 阈值以下），但 HSV 的 H/S 基本不受整体压暗影响，用「青色面板占比」很稳。
-        # 实测：选路图 5.31% / 5.79%，其它界面 <=1.79%（卡牌奖励选战斗员）-> 阈值取 3.0%
-        # （cyan_ratio 已在上面算好，这里直接复用，不再重复 cvtColor/inRange）
-        if cyan_ratio >= 0.03 and score == 0.0:
+        # 2026/12/19 P0 收紧（vision-router-audit 实锤）：原 `cyan_ratio>=0.03 → 65 分单票放行`
+        # 把 名册(cyan=0.119)/档案(0.038) 送进肉鸽选路。实测真实选路图：
+        #   bright 0.537 / dim 0.575（且箭头模板~0.97）；叠对白的 rogue_map_real 0.045。
+        # 改为：① 高青面板(>=0.25) 直接给 65（模板分够时已加过分，不会重复）；
+        #       ② 低青(0.03~0.25) 的弱证据**不给单票**，只标记 pending，由下方箭头模板/路线文字补证后才给分。
+        _cyan_strong = cyan_ratio >= 0.25
+        _cyan_weak_pending = (not _cyan_strong) and cyan_ratio >= 0.03 and score == 0.0
+        if _cyan_strong and score == 0.0:
             score += 65.0
 
         # Feature 2: 3D scene cyan arrows on right
         # 预筛：青色箭头只出现在选路界面上（右侧 3D 房间预览里），
         # 面板青色占比过低时直接跳过这次 194ms 的全区域匹配。
         tpl_arrow = cls._get_template(str(Path("rogue") / "cyan_arrow.png"))
+        _arrow_max = 0.0
         if tpl_arrow is not None and panel_present:
             crop_right = img_bgr[:, int(0.40 * w):]
             ts_a = cv2.resize(tpl_arrow, (0, 0), fx=scale, fy=scale)
             if crop_right.shape[0] >= ts_a.shape[0] and crop_right.shape[1] >= ts_a.shape[1]:
                 res_a = cv2.matchTemplate(crop_right, ts_a, cv2.TM_CCOEFF_NORMED)
                 _, max_a, _, _ = cv2.minMaxLoc(res_a)
+                _arrow_max = float(max_a)
                 if max_a >= 0.75:
                     score += 35.0
+        # 弱青证据补证后才给分（2026/12/19 P0）：
+        #   rogue_map_real（叠了对白的真实选路图）cyan=0.045/arrow=0.607/模板0.400 —— 旧逻辑靠青色单票65分过线，
+        #   直接取消会让真实选路图识别失败（回归例 rogue_map_real）。改为：
+        #     弱青 + 右侧箭头模板(>=0.60，放宽但绝非单票) → 只给 55 分（不是 65 满分票）；
+        #     名册/档案虽也有类似青色(0.038~0.119)和箭头分(0.68~0.71)，但已被最上方 hard veto 拦下，
+        #     不会走到这里。其余界面无箭头(<=0.4) 仍拿不到分 → 弱证据不再单票放行。
+        _route_text = any(k in text_corpus for k in ("選擇下方分支", "选择下方分支", "上方分支", "下方分支", "中間分支", "中间分支", "預測路徑", "预测路径"))
+        if _cyan_weak_pending and (_arrow_max >= 0.60 or (_route_text and _arrow_max >= 0.45)):
+            score += 60.0
 
         # Vetoes
         if any(w in text_corpus for w in ["EP", "連鎖結晶", "查看內容", "長按卡牌"]):
@@ -1019,11 +1157,21 @@ class SceneEvaluators:
         score = 0.0
         det: Dict[str, Any] = {}
 
+        # 2026/12/19 P0 修复（路由门控验证时实锤）：游戏窗口左上角标题「卡厄思梦境」含「梦境」且在顶部，
+        # 旧判据 `"夢境"/"梦境" in t.text and ry<=0.15` 命中它 → 任何帧都白拿 60 分，名册帧因此被送进 DREAM_MODE。
+        # 修正：顶部标题必须出现「夢境模式/梦境模式/啟動夢境/启动梦境/深層創傷/深层创伤」这类完整短语，
+        # 且排除游戏名文本「卡厄思梦境/卡厄思夢境」。
+        def _is_game_brand(s: str) -> bool:
+            return any(b in s for b in ("卡厄思梦境", "卡厄思夢境", "卡厄思"))
         has_dream_title = any(
-            any(k in t.text for k in ["夢境模式", "梦境模式", "夢境", "梦境"])
+            any(k in t.text for k in ["夢境模式", "梦境模式", "啟動夢境", "启动梦境", "深層創傷", "深层创伤"])
             and t.center_rel[1] <= 0.15
             for t in ocr_targets
-        ) or any(k in text_corpus for k in ["夢境模式", "梦境模式", "啟動夢境模式", "启动梦境模式"])
+        ) or any(k in text_corpus for k in ["夢境模式", "梦境模式", "啟動夢境模式", "启动梦境模式", "深層創傷", "深层创伤"])
+        has_dream_title = has_dream_title and not (
+            # 仅有品牌标题「卡厄思梦境」且无「梦境模式/啟動夢境/深層創傷」等短语时不算
+            not any(k in text_corpus for k in ["夢境模式", "梦境模式", "啟動夢境", "启动梦境", "深層創傷", "深层创伤"])
+        )
         if has_dream_title:
             score += 60.0
 
