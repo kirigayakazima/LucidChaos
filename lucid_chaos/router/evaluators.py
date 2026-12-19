@@ -534,6 +534,19 @@ class SceneEvaluators:
         det: Dict[str, Any] = {}
         h, w = img_bgr.shape[:2]
 
+        # 2026/12/19 18:07 实机：游戏窗口标题「卡厄思梦境」（左上角 rx≈0.08, ry≈0.03）有时会进入整屏 OCR 文本，
+        # 而下面 lobby 否决表含裸词「卡厄思」→ 真战斗画面被 non_battle_lobby_screen 误否决成 0 分，
+        # 路由卡在 UNKNOWN 35 静默不出牌。先把品牌标题从战斗判定的文本/目标里剥掉；
+        # 真正的大厅/零号系统页面仍有「零號系統/選擇法典/方舟都市/戰鬥員/出擊/賽季」等其它词兜底否决。
+        _brand_kws = ("卡厄思梦境", "卡厄思夢境")
+        _brand_targets = [t for t in (ocr_targets or []) if any(b in (getattr(t, "text", "") or "") for b in _brand_kws)]
+        if _brand_targets:
+            text_corpus = " ".join((getattr(t, "text", "") or "") for t in (ocr_targets or []) if t not in _brand_targets)
+            ocr_targets = [t for t in (ocr_targets or []) if t not in _brand_targets]
+        elif any(b in text_corpus for b in _brand_kws) and not (ocr_targets or []):
+            for _b in _brand_kws:
+                text_corpus = text_corpus.replace(_b, " ")
+
         # 否决：装备二选一 / 装备分配界面含【提煉】【獨特卡牌平均費用】及装备说明里的「回合」字样，绝不能误判战斗中！
         refine_crop = img_bgr[int(0.88 * h):int(0.95 * h), int(0.58 * w):int(0.77 * w)]
         refine_hsv = cv2.cvtColor(refine_crop, cv2.COLOR_BGR2HSV) if refine_crop.size > 0 else None
