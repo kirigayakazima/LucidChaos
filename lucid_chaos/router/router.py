@@ -876,6 +876,24 @@ class SceneRouter:
             return True
 
         # -------------------------------------------------------------
+        # 战后「獲得持續效果 / 獲得道具 / 获得buff」奖励弹窗（2026/12/19 18:11 实机卡死修复）
+        #   战斗胜利后获得「結晶化的記憶」等持续效果：顶部「獲得持緯效果」+ 说明文字。
+        #   OCR 前只有 45 分→UNKNOWN 空等 8 秒靠卡死守卫 ESC 才退出。此类弹窗无选项、ENTER 即确认关闭。
+        # -------------------------------------------------------------
+        _get_buff_title = any(
+            any(k in (getattr(t, "text", "") or "") for k in (
+                "獲得持續效果", "获得持续效果", "獲得持緯效果", "获得持纬效果", "獲得持績效果",
+                "獲得持效", "持有持續效果", "持有持续效果", "獲得結晶化的記憶", "获得结晶化的记忆", "結晶化的記憶",
+            ))
+            for t in (ocr_targets or [])
+        )
+        if _get_buff_title and not _is_multi_choice:
+            self._record(state, "safety:buff_obtained_popup")
+            logger.info("【獲得持續效果】检测到战后增益奖励弹窗 -> 按 ENTER 确认关闭推进...")
+            self.ctx.input.tap_action("confirm", delay_after=1.1, label="【獲得持續效果】ENTER确认")
+            return True
+
+        # -------------------------------------------------------------
         # Single-card「靈光一閃」展示页：仅顶部标题「靈光一閃」+ 中央单卡，无3选1/选人/卡组文案
         # -------------------------------------------------------------
         has_top_epiphany_title = any(
