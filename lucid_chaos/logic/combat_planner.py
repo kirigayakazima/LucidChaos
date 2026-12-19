@@ -74,6 +74,7 @@ _ROLE_LABELS: Dict[str, Tuple[str, str]] = {
     "HEAL_SHIELD": ("护盾/治疗", "#40C4FF"),
     "ROSS_CLEAR_HAND": ("清夹牌", "#FFD740"),
     "CLEAR_FOR_MERGE": ("腾位合体", "#FFD740"),
+    "SPLIT_MATERIAL": ("合体素材(留)", "#B0BEC5"),
     "DAHLIA_BURST": ("凝聚爆发", "#FFAB40"),
     "ROSS_FINISHER": ("合体核爆", "#FF6E40"),
     "MIKA_VORTEX": ("群攻/压血", "#FFAB40"),
@@ -124,10 +125,17 @@ def optimize_hand_order(
             closest = min(card_positions, key=lambda c: abs(c["rx"] - cx_abs))
             slot_texts[closest["index"]].append(txt)
 
-    # Check if both left & right edge cards are 片鱗 (明/暗) -> boost middle non-片鱗 cards slightly
-    # so clearing the middle merges 明滅劍!
-    has_split_blade = any(
-        any(k in " ".join(txts) for k in ("片鱗", "片鳞", "明滅", "明灭"))
+    # 2026/12/19 P0（combat-audit 实锤）：
+    #   片鱗：明 / 片鱗：暗 是合成「明滅劍」的素材，不是普通攻击牌；
+    #   原逻辑把任何含 片鱗/明滅 的文本都当 has_split_blade，即使明滅劍已在手也加分，
+    #   且 片鱗 被归为普通 ATTACK 优先打出 → 素材被提前打掉，永远合不出明滅劍。
+    # 现在：仅当手里有 片鱗 且**没有** 明滅劍 时才算"待合体"，并把素材标 hold 保留。
+    has_mingmie = any(
+        any(k in " ".join(txts) for k in ("明滅劍", "明灭剑"))
+        for txts in slot_texts.values()
+    )
+    has_split_blade = (not has_mingmie) and any(
+        any(k in " ".join(txts) for k in ("片鱗", "片鳞"))
         for txts in slot_texts.values()
     )
 
@@ -154,6 +162,13 @@ def optimize_hand_order(
         if c.get("cost") == 0 and best_prio < 240:
             best_prio = 240
             best_tag = best_tag or "ZERO_COST"
+
+        # 片鱗合体素材：无明滅劍在手时不单独打出（保留等合体），优先级压到最低。
+        # 明滅劍已在手 → 素材不再需要保留（可正常参与出牌/清位）。
+        if has_split_blade and not best_tag and any(k in joined for k in ("片鱗", "片鳞")):
+            best_prio = 40
+            best_tag = "SPLIT_MATERIAL"
+            c["hold"] = True
 
         # If 片鱗 is in hand, clearing middle cards (index 2..N-1) merges 明滅劍 faster
         if has_split_blade and 1 < idx < len(card_positions) and not best_tag:
