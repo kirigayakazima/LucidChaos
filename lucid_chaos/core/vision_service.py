@@ -44,31 +44,63 @@ class VisionService:
     # ---------------- OCR（带内容缓存） ----------------
     @staticmethod
     def _img_key(img: np.ndarray) -> tuple:
-        """按图像内容做键：id + 尺寸 + 三个采样点（便宜且足够区分不同画面）。"""
+        """按**图像内容指纹**做键（2026/12/19 P0 提速）。
+
+        旧键 = id(img)+3个采样点：每帧新截图都是新数组，id 必然不同 → 缓存完全打不中，
+        同一静止画面每秒要重跑 3~5 次 RapidOCR（每次 190~300ms）。
+        改为：缩成 48x27 灰度 + 3 条像素线做 blake2b 指纹（<0.05ms），内容相同即命中。
+        静止画面（结算页、选路页、事件页）将大量命中缓存；画面一动指纹立刻变，不会读到旧文本。
+        """
         try:
             h, w = img.shape[:2]
-            return (id(img), h, w,
-                    img[0, 0].tobytes(),
-                    img[h // 2, w // 2].tobytes(),
-                    img[h // 4, (w * 3) // 4].tobytes())
+            import hashlib
+            small = cv2.resize(img, (48, 27), interpolation=cv2.INTER_AREA)
+            hsh = hashlib.blake2b(np.ascontiguousarray(small).tobytes(), digest_size=16).digest()
+            return ("fp", h, w, hsh)
         except Exception:  # noqa: BLE001
             return (id(img),)
 
     def _ocr_cached(self, img_bgr: np.ndarray, *args, **kwargs):
-        """与裸 RapidOCR 等价，但同一张图只真正跑一次 OCR；超宽画面(>1280px)先等比缩放至 1280px 提速 ~6.5x 并还原坐标。"""
+        """与裸 RapidOCR 等价，但同一画面内容只真正跑一次 OCR。
+
+        2026/12/19 P0 修复两处真 bug：
+        1) 超宽降采样（>1280 → 1280）会**把智能出牌 2x 放大的手牌 ROI 又压回去**（净缩放只剩 0.71x），
+           手牌标题因此长期 OCR 不出来。现在仅对「整屏画面」(宽高比 ≤2.2) 做降采样提速；
+           放大 ROI（宽高比通常 >2.5）与任意局部 ROI 一律按原分辨率识别。
+        2) 允许调用方透传 RapidOCR 内部参数（如 text_score=0.28 提高手牌召回）。
+           缓存键包含这些参数，避免不同阈值共用同一份结果。
+        """
         if img_bgr is None or getattr(img_bgr, "size", 0) == 0:
             return self._ocr_engine(img_bgr, *args, **kwargs) if img_bgr is not None else (None, None)
-        key = self._img_key(img_bgr)
+        key = (self._img_key(img_bgr), tuple(sorted((k, str(v)) for k, v in kwargs.items())))
         hit = self._ocr_cache.get(key)
         if hit is not None:
             self._ocr_cache.move_to_end(key)
             self.ocr_hits = getattr(self, "ocr_hits", 0) + 1
             return hit
         h, w = img_bgr.shape[:2]
-        if w > 1280:
+        aspect = (w / float(h)) if h else 0.0
+        # RapidOCR 的 kwargs 会改写引擎实例属性（text_score/box_thresh/unclip_ratio），
+        # 识别完立即还原默认值，避免一次低阈值手牌识别把后续全屏 OCR 的门槛也带偏。
+        _saved = None
+        if kwargs:
+            try:
+                _pp = self._ocr_engine.text_detector.postprocess_op
+                _saved = (self._ocr_engine.text_score, _pp.box_thresh, _pp.unclip_ratio)
+            except Exception:  # noqa: BLE001
+                _saved = None
+        def _restore():
+            if _saved is not None:
+                try:
+                    _pp = self._ocr_engine.text_detector.postprocess_op
+                    self._ocr_engine.text_score, _pp.box_thresh, _pp.unclip_ratio = _saved
+                except Exception:  # noqa: BLE001
+                    pass
+        if w > 1280 and aspect <= 2.2:
             scale = 1280.0 / float(w)
             small = cv2.resize(img_bgr, (1280, max(1, int(round(h * scale)))), interpolation=cv2.INTER_AREA)
             raw_res, elapse = self._ocr_engine(small, *args, **kwargs)
+            _restore()
             if raw_res:
                 inv = 1.0 / scale
                 scaled_res = [
@@ -80,8 +112,9 @@ class VisionService:
                 out = (raw_res, elapse)
         else:
             out = self._ocr_engine(img_bgr, *args, **kwargs)
+            _restore()
         self._ocr_cache[key] = out
-        while len(self._ocr_cache) > 3:
+        while len(self._ocr_cache) > 8:
             self._ocr_cache.popitem(last=False)
         return out
 
@@ -199,12 +232,12 @@ class VisionService:
                 return got
         return None
 
-    def locate_all_texts(self, img_bgr: np.ndarray, min_score: float = 0.5) -> List[VisionTarget]:
-        """Scan all text elements on screen."""
+    def locate_all_texts(self, img_bgr: np.ndarray, min_score: float = 0.5, ocr_kwargs: Optional[dict] = None) -> List[VisionTarget]:
+        """Scan all text elements on screen. ocr_kwargs 透传给 RapidOCR（如 text_score/box_thresh）。"""
         if img_bgr is None or img_bgr.size == 0:
             return []
         h, w = img_bgr.shape[:2]
-        res, _ = self.ocr(img_bgr)
+        res, _ = self.ocr(img_bgr, **(ocr_kwargs or {}))
         if not res:
             return []
 

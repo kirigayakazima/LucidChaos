@@ -84,6 +84,25 @@ class BattleManager:
                 if 1 <= first <= 10 and second <= 12:
                     hand_count = first
                     break
+        # 2026/12/19 P0（combat-audit 实锤）：手牌计数不在上面 0.70~0.96 的裁切里，
+        # 实际底栏计数在 ry≈0.972（例如 06/10）。裁上字范围到 0.985 单独读计数。
+        if hand_count is None:
+            try:
+                cnt_crop = raw_img[int(0.94 * h):int(0.995 * h), int(0.38 * w):int(0.62 * w)]
+                if cnt_crop.size > 0:
+                    cnt_ocr = self.ctx.vision.locate_all_texts(cnt_crop, min_score=0.25) or []
+                    for t in cnt_ocr:
+                        m = re.search(r'(\d{1,2})\s*/\s*(\d{1,2})', t.text or "")
+                        if not m:
+                            continue
+                        first, second = int(m.group(1)), int(m.group(2))
+                        if first == 0 and 1 <= second <= 12:
+                            return [], False, None, [], "dealing"
+                        if 1 <= first <= 10 and second <= 12:
+                            hand_count = first
+                            break
+            except Exception:  # noqa: BLE001
+                pass
         hand_known = hand_count is not None
         if not hand_known:
             hand_count = self.MAX_HAND
@@ -102,7 +121,11 @@ class BattleManager:
         zoom_crop = raw_img[int(0.68 * h):int(0.94 * h), int(0.15 * w):int(0.85 * w)]
         if zoom_crop is not None and zoom_crop.size > 0:
             zoomed = cv2.resize(zoom_crop, None, fx=_zoom_scale, fy=_zoom_scale, interpolation=cv2.INTER_CUBIC)
-            zoom_ocr = self.ctx.vision.locate_all_texts(zoomed, min_score=0.30) or []
+            # 2x 放大图必须走原分辨率识别（_ocr_cached 已修：宽高比 >2.2 的放大 ROI 不再降回 1280）。
+            # 同时仅对这遍识别下传较低的 text_score/box_thresh，召回手牌标题残字（引擎内部默认 0.5 会直接丢框）。
+            zoom_ocr = self.ctx.vision.locate_all_texts(
+                zoomed, min_score=0.15, ocr_kwargs={"text_score": 0.30, "box_thresh": 0.30}
+            ) or []
             x_shift = int(0.15 * w) - int(0.18 * w)
             _seen_titles = {(getattr(t, "text", "") or "").strip() for t in hand_ocr}
             for zt in zoom_ocr:
