@@ -155,6 +155,8 @@ CASES = [
      "2026/12/19 19:07 实机卡死：装备详情ESC关闭后进入『請選擇要複製卡牌的戰鬥員』但线上OCR漏字读成「睛摆要複卡牌的国冒」+ENTER→旧字面关键词全落空→eval_battle给55→战斗证据护栏拒绝出牌→10轮静默安全停止；现is_copy_card_hero_screen残字容忍并否决battle+router选1号位ENTER确认+handle_battle/play_round双保险"),
     ("copy_complete_popup_live", "copy_complete_popup_live.png", "__ANY__", "【卡牌複製完成】ENTER关闭", "ok",
      "2026/12/19 20:14 实机卡死10轮：选人确认后弹出「卡牌復製完成」双卡展示弹窗(顶部居中标题+两张劍之共鳴 技能/生成3張劍穗/持續1回合/已復製)→OCR读不到底部关闭提示→eval_battle被卡面描述骗到100分→智能出牌盲按1~10/E；提权探针实测ENTER一次即关闭回到战后结算奖励画面；现is_copy_complete_popup否决battle+router ENTER关闭+handle_battle/play_round双保险"),
+    ("boss_intro_narration_live", "boss_intro_narration_live.png", "__ANY__", "【战斗】推进剧情(SPACE)", "ok",
+     "2026/12/19 20:56 实机卡死10轮：Boss战前旁白演出(底部「宛如天空被撕裂而流著血的景象。」+右下SPACE提示,无手牌/无结束回合键)被当战斗→盲按1~10与E十轮；根因是旧判据 \\d{1,2}/\\d{1,2} 把顶部HP 3042/3042 里的 42/30 当成手牌计数→has_battle_ui=True→旁白护栏被跳过；现手牌计数必须形如N/10 + 底部居中整句旁白(≥8字 ry≥0.84)即按SPACE"),
     ("galaxy_disaster_loading", "galaxy_disaster_loading.png", "银河系灾害", "__NONE__", "ok",
      "银河系灾害陨石坑加载过渡帧：曾因暗青色背景被 eval_rogue_map 判100分误进肉鸽选路 -> 现L1锁定+反否决静默等待UI淡入"),
     ("camp_meditation_unavailable_rest_free", "camp_meditation_unavailable_rest_free.png", "营地与商店", "【营地】免费休息(键1)", "ok",

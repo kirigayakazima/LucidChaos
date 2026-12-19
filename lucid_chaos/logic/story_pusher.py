@@ -871,12 +871,29 @@ class StoryPusher:
         #     战斗中会插入剧情旁白演出（台词遮住手牌/EP，OCR 全读不到），
         #     此时盲按 1~10 出牌与 E 全部无效，会无限空转 -> 按 SPACE 推进剧情。
         #     有手牌/出牌界面证据时绝不误触发（真实战斗屏不会走这里）。
-        has_battle_ui = bool(re.search(r"\d{1,2}\s*/\s*\d{1,2}", text_corpus)) or any(
+        #     2026/12/19 20:56 实机卡死 10 轮：Boss 战前旁白演出（底部「隊伍挑選水流的邊緣，
+        #     小心翼翼地舀取樣本…」+ 右下 SPACE 提示），旧判据的 `\d{1,2}/\d{1,2}` 把顶部
+        #     HP 数字 `3042/3042` 里的 `42/30` 当成手牌计数 → has_battle_ui=True → 旁白护栏被跳过
+        #     → 一路盲按 1~10 与 E 十轮。修正：HP 条数字（三位以上/带斜杠的 HP 形式）不算战斗 UI，
+        #     且明确的 SPACE 推进提示优先于数字证据。
+        _has_space_hint = "SPACE" in text_corpus.upper() or any(
+            (getattr(t, "text", "") or "").strip().upper() == "SPACE" for t in (state.targets or [])
+        )
+        # 底部居中的整句旁白（≥8 字、rx 0.25~0.75、ry≥0.84）= 演出标志；排除回合/费用/确认类 UI 文案。
+        _narration_line = any(
+            0.25 <= getattr(t, "center_rel", (0.5, 0.0))[0] <= 0.75
+            and getattr(t, "center_rel", (0.5, 0.0))[1] >= 0.84
+            and len(re.sub(r"\s+", "", getattr(t, "text", "") or "")) >= 8
+            and not any(k in (getattr(t, "text", "") or "")
+                        for k in ("結束回合", "结束回合", "費用", "费用", "AP", "ENTER", "確認", "确认"))
+            for t in (state.targets or [])
+        )
+        has_battle_ui = bool(re.search(r"(?<!\d)\d{1,2}\s*/\s*10(?!\d)", text_corpus)) or any(
             w in text_corpus for w in ("攻擊", "攻击", "技能", "強化", "强化", "片鱗", "片鳞",
                                        "明滅", "明灭", "結束回合", "结束回合", "點數不足", "点数不足")
         )
-        if not has_battle_ui and (state.screen == ScreenState.DIALOG or "SPACE" in text_corpus):
-            logger.info("【战斗护栏】画面是剧情对白演出（台词遮住手牌）-> 按 SPACE 推进剧情...")
+        if _has_space_hint or _narration_line or (not has_battle_ui and state.screen == ScreenState.DIALOG):
+            logger.info("【战斗护栏】画面是剧情旁白演出（SPACE 提示 / 底部整句旁白 / 无手牌计数）-> 按 SPACE 推进剧情...")
             self.ctx.input.tap_action("advance_dialogue", delay_after=0.6, label="【战斗】推进剧情(SPACE)")
             return True
 
