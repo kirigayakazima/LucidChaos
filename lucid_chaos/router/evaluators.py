@@ -224,6 +224,40 @@ def is_equip_detail_popup(text_corpus: str, ocr_targets: Optional[list] = None) 
     return False
 
 
+# =====================================================================
+# Boss 战后「請選擇要複製卡牌的戰鬥員」界面（残字容忍）
+#   2026/12/19 19:07 实机卡死：ESC 关掉装备详情后进入该界面，线上 OCR 只读出
+#   「卡厄思梦境 ENTER 睛摆要複卡牌的国冒」（漏了「製」「員」）→ 旧字面关键词
+#   （要製卡牌 / 製卡牌的）全部落空 → eval_battle 给 55 分 → handle_battle 战斗证据
+#   护栏拒绝出牌 → 10 轮静默后被卡死守卫安全停止。
+#   结构：底部中央提示句（含 選摆/睛摆/睛撰摆 + 要複[製]卡牌 + 国冒/員）+ 右下 ENTER。
+#   必须同时有底部提示句与 ENTER，避免战后结算摘要里「復製卡牌」列表项被误伤。
+# =====================================================================
+def is_copy_card_hero_screen(text_corpus: str, ocr_targets: Optional[list] = None) -> bool:
+    corpus = text_corpus or ""
+    targets = list(ocr_targets or [])
+    if not corpus and targets:
+        corpus = " ".join((getattr(t, "text", "") or "") for t in targets)
+    compact = re.sub(r"\s+", "", corpus or "")
+    if not compact:
+        return False
+    # 强信号：一句话式残字「…摆要複卡牌的…」（选摆/睛摆/睛撰摆/暹撑均含「摆/撑」或直接「要複」）
+    strong = re.search(
+        r"(?:摆|撑|撐|择|擇|撑要|撰摆|睛摆|睛撰摆)[要]?[復複复]?[製制]?卡牌[的]?(?:國|国|眞|真|員|员|戟|戴|冒|冒)", compact
+    ) or re.search(r"要[復複复][製制]?卡牌[的]?(?:國|国|眞|真|員|员|戟|戴|冒)", compact)
+    # 兼容旧字面写法（旧夹具「選撑要復製卡牌的眞」）
+    literal = any(k in compact for k in ("要複製", "要复制", "要製卡牌", "製卡牌的", "制卡牌的"))
+    if not (strong or literal):
+        return False
+    has_enter = "ENTER" in compact.upper() or any(
+        (getattr(t, "text", "") or "").strip().upper() == "ENTER" for t in targets
+    )
+    # 排除战后结算摘要/奖励说明（含「結算/獲得/信用點/裝備/未顯現」等列表词，不是选人句）
+    if any(k in compact for k in ("結算", "结算", "未顯現", "未显现", "信用點", "信用点", "探索度分數", "探索度分数")) and not strong:
+        return False
+    return bool(has_enter or strong)
+
+
 class SceneEvaluators:
     @classmethod
     def _get_template(cls, rel_path: str) -> Optional[np.ndarray]:
@@ -810,6 +844,12 @@ class SceneEvaluators:
         #   ENTER 返回 + 蜀特卡牌平均费用）被描述文字骗到 60 分 → 智能出牌每 10 秒空按 10 张牌 + E。
         if is_equip_detail_popup(text_corpus, ocr_targets):
             return 0.0, {"veto": "equip_detail_popup"}
+
+        # Veto（2026/12/19 19:07 实机卡死）：Boss 战后「請選擇要複製卡牌的戰鬥員」选人界面。
+        #   线上 OCR 漏「製」「員」读成 `睛摆要複卡牌的国冒` + ENTER → 旧字面关键词全落空 →
+        #   这里被手牌边缘/背景打 55 分 → handle_battle 无战斗证据拒绝出牌 → 静默 10 轮安全停止。
+        if is_copy_card_hero_screen(text_corpus, ocr_targets):
+            return 0.0, {"veto": "copy_card_hero_screen"}
 
         # Veto: 零号系统/卡厄思分支/大厅界面（背景科技台座边缘密度高，但包含零号系统/法典文字）
         if any(k in text_corpus for k in ["零號系統", "零号系统", "零號", "零号", "選擇法典", "选择法典", "法典紀錄", "備援協議", "卡厄思顯現", "卡厄思显现", "卡厄思", "方舟都市", "戰鬥員", "出擊"]):

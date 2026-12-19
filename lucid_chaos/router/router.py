@@ -1194,9 +1194,20 @@ class SceneRouter:
         #   画面为 3 名战斗员竖卡（1/2/3），底部提示「請選擇要複製卡牌的戰鬥員。」(OCR可能读成「暹撑要製卡牌的戟国」)，
         #   右下角为「ENTER 確認」(0.890, 0.880)。默认优先选择 1 号位主 C（如羅斯薇瑟）进行核心卡复制！
         # -------------------------------------------------------------
-        is_copy_card_hero = any(
+        # 2026/12/19 19:07 实机：线上 OCR 漏「製」「員」读成「睛摆要複卡牌的国冒」+ ENTER，
+        # 旧字面关键词全落空 → 该界面被 eval_battle 判 55 → 战斗护栏拒绝出牌 → 静默卡死。
+        # 改用残字容忍判据（底部中央提示句 + ENTER），同时保留旧关键词。
+        try:
+            from .evaluators import is_copy_card_hero_screen as _is_copy_hero
+            is_copy_card_hero = _is_copy_hero(text_corpus, ocr_targets or [])
+        except Exception:  # noqa: BLE001
+            is_copy_card_hero = any(
+                w in text_corpus for w in ["複製卡牌", "复制卡牌", "要複製", "要复制", "要製卡牌", "製卡牌的", "制卡牌的"]
+            )
+        if not is_copy_card_hero and any(
             w in text_corpus for w in ["複製卡牌", "复制卡牌", "要複製", "要复制", "要製卡牌", "製卡牌的", "制卡牌的"]
-        )
+        ):
+            is_copy_card_hero = True
         if is_copy_card_hero:
             now = time.time()
             if now - self._copy_hero_last_time > 15.0:

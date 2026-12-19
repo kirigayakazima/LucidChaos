@@ -851,6 +851,15 @@ class StoryPusher:
         auto_status = self.battle_mgr.inspect_auto_battle_status(raw_img)
         is_locked = (auto_status == 'LOCKED')
 
+        # 2026/12/19 19:07 实机：Boss 战后「請選擇要複製卡牌的戰鬥員」界面（OCR 残字
+        #   `睛摆要複卡牌的国冒`+ENTER）被误判成战斗中 → 无战斗证据静默 10 轮后安全停止。
+        #   必须放在「战斗证据护栏」之前（该界面文本不含 HP/回合/手牌等任何战斗证据）。
+        if self.battle_mgr.is_copy_card_hero_screen(raw_img, state):
+            logger.info("【卡牌复制 -> 选人】战斗中检测到『請選擇要複製卡牌的戰鬥員』界面 -> 选 1 号位并 ENTER 确认...")
+            self.ctx.input.tap_card(1, times=1, delay_after=0.45, label="【卡牌复制】选1号位(键1)")
+            self.ctx.input.tap_action("confirm", delay_after=1.2, label="【卡牌复制】ENTER确认")
+            return True
+
         # 0a. 剧情对白演出浮层护栏（主人 2026/12/19，LV110 局实锤）：
         #     战斗中会插入剧情旁白演出（台词遮住手牌/EP，OCR 全读不到），
         #     此时盲按 1~10 出牌与 E 全部无效，会无限空转 -> 按 SPACE 推进剧情。

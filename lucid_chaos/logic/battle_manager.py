@@ -519,6 +519,21 @@ class BattleManager:
         except Exception:  # noqa: BLE001
             return False
 
+    @staticmethod
+    def is_copy_card_hero_screen(raw_img: Optional[np.ndarray] = None, state: Optional[GameState] = None) -> bool:
+        """Boss 战后「請選擇要複製卡牌的戰鬥員」界面（OCR 残字容忍）——2026/12/19 19:07 实机卡死。
+
+        线上 OCR 把提示句读成 `睛摆要複卡牌的国冒`（漏「製」「員」），旧字面关键词全部落空，
+        被 eval_battle 判 55 分 → handle_battle 无战斗证据拒绝出牌 → 10 轮静默安全停止。
+        """
+        if state is None:
+            return False
+        try:
+            from ..router.evaluators import is_copy_card_hero_screen as _is_copy_hero
+            return bool(_is_copy_hero(" ".join(getattr(state, "raw_texts", None) or []), getattr(state, "targets", None) or []))
+        except Exception:  # noqa: BLE001
+            return False
+
     def inspect_auto_battle_status(self, raw_img: np.ndarray) -> str:
         """
         判断右上角【自动战斗(AUTO)】按钮的状态（区域 rx 0.855~0.905, ry 0.025~0.085）。
@@ -942,6 +957,12 @@ class BattleManager:
             # 实机实测(19:04)：该弹窗 ENTER 无效，ESC 一次即关闭
             logger.info("【装备详情】play_round 检测到装备/属性详情弹窗 -> 按 ESC 返回（绝不出牌）...")
             self.ctx.input.tap_action("cancel", delay_after=1.1, label="【装备详情】ESC返回")
+            return True
+        if self.is_copy_card_hero_screen(raw_img, state):
+            # 2026/12/19 19:07 实机：Boss 战后「請選擇要複製卡牌的戰鬥員」被误判战斗中 → 静默 10 轮安全停止
+            logger.info("【卡牌复制 -> 选人】play_round 检测到『請選擇要複製卡牌的戰鬥員』-> 选 1 号位并 ENTER 确认...")
+            self.ctx.input.tap_card(1, times=1, delay_after=0.45, label="【卡牌复制】选1号位(键1)")
+            self.ctx.input.tap_action("confirm", delay_after=1.2, label="【卡牌复制】ENTER确认")
             return True
         # 单场战斗熔断：round_count 只在结算界面重置；若同一场战斗连续执行 >200 轮（正常 3-8 轮）
         # 说明画面卡在战斗态空转（既未胜也未败）→ 记录告警并停止智能出牌，交由看门狗/主人处理。

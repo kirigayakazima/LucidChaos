@@ -151,6 +151,8 @@ CASES = [
      "德朗商店删牌时 1 号位主C已超记忆上限(160/140pt)：绝不再死循环硬删主C卡触发记忆上限弹窗 -> 必须状态机识别满pt并下滑切到2/3号位"),
     ("copy_card_hero_select", "copy_card_hero_select.png", "__ANY__", "【卡牌复制】ENTER确认", "ok",
      "Boss战后複製卡牌选人界面：必须单次按键1(times=1)+ENTER确认并带轮换防卡死"),
+    ("copy_card_hero_frag_live", "copy_card_hero_frag_live.png", "__ANY__", "【卡牌复制】ENTER确认", "ok",
+     "2026/12/19 19:07 实机卡死：装备详情ESC关闭后进入『請選擇要複製卡牌的戰鬥員』但线上OCR漏字读成「睛摆要複卡牌的国冒」+ENTER→旧字面关键词全落空→eval_battle给55→战斗证据护栏拒绝出牌→10轮静默安全停止；现is_copy_card_hero_screen残字容忍并否决battle+router选1号位ENTER确认+handle_battle/play_round双保险"),
     ("galaxy_disaster_loading", "galaxy_disaster_loading.png", "银河系灾害", "__NONE__", "ok",
      "银河系灾害陨石坑加载过渡帧：曾因暗青色背景被 eval_rogue_map 判100分误进肉鸽选路 -> 现L1锁定+反否决静默等待UI淡入"),
     ("camp_meditation_unavailable_rest_free", "camp_meditation_unavailable_rest_free.png", "营地与商店", "【营地】免费休息(键1)", "ok",
