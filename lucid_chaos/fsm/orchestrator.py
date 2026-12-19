@@ -192,45 +192,70 @@ class ChaosOrchestrator:
         """
         全程 2X 倍速保活（2026/12/19 主人要求"全程开2倍速 Ctrl"）。
 
-        原实现依赖 OCR 读到 CTRL 字样且限定 7 个场景，实测多局 0 次触发。
-        改为纯像素检测：右上角 slot2 (rx 0.845~0.915, ry 0.025~0.10) 金色像素 >=45 视为已点亮；
-        图标存在但偏灰 → 按 CTRL 切 2 倍速（带 2.5s 冷却防连续切换把倍速关掉）。
+        2026/12/19 17:25-17:31 实机教训：
+          * 纯像素法（slot2 bright 即认为有图标）在 难度选择页 / 结算页 / 部分对白页误触发：
+            这些页面右上角没有 CTRL 图标，slot2 的亮像素来自其它 UI；反复按 CTRL 把倍速关掉，
+            还惊动卡死守卫发 ESC。**必须先用 OCR 读到右上角的 CTRL 字样**（实机：对白页 CTRL 在
+            (0.90, 0.15)，难度页读到的是 "2,101" 而非 CTRL），没有 CTRL 证据绝不按键。
+          * 点亮阈值：实机 1280x720 帧点亮后 slot2 金色像素约 14（2560x1440 的 proceed_door 为 909），
+            原来写 45 会把已点亮误判成未点亮再按一次 → 来回开关。改为自适应：gold >= max(5, 0.00001*面积)。
+        保留白名单 + 冷却（3s），连续失败 4 次后放弃本局不再尝试。
         """
+        _SPEED_SCENES_2X = {
+            "BATTLE", "CUTSCENE_DIALOG", "EVENT_CHOICE", "CAMP_SHOP",
+            "EPIPHANY_CARDS", "EPIPHANY_HERO", "EQUIP_ASSIGN", "SETTLEMENT_LOOT",
+            "TREATMENT_CENTER", "DREAM_MODE",
+        }
         if not getattr(self, "story_pusher", None) or img is None or getattr(img, "size", 0) == 0:
             return
         now = time.time()
-        if now - getattr(self, "_speed_2x_last_ts", 0.0) < 2.5:
+        if now - getattr(self, "_speed_2x_last_ts", 0.0) < 3.0:
             return
         try:
             h, w = img.shape[:2]
-            crop = img[int(0.025 * h):int(0.10 * h), int(0.845 * w):int(0.915 * w)]
+            route_name = getattr(getattr(game_state, "route", None), "name", "")
+            if route_name not in _SPEED_SCENES_2X:
+                return
+            # ① 必须 OCR 在右上角读到 CTRL 字样（无 CTRL 证据 = 该画面没有倍速按钮，绝不按键）。
+            #    实机：对白/事件页 CTRL 位于 (rx≈0.904, ry≈0.147) —— 不是旧代码假设的 ry≈0.03~0.08；
+            #    难度选择页同位置读到的是 "2,101" 而非 CTRL。
+            ctrl_seen = False
+            for t in (getattr(game_state, "targets", None) or []):
+                tx = (getattr(t, "text", "") or "").upper()
+                rx, ry = getattr(t, "center_rel", (0.0, 1.0))
+                if "CTRL" in tx and rx >= 0.80 and ry <= 0.22:
+                    ctrl_seen = True
+                    break
+            if not ctrl_seen:
+                # state.targets 漏读时，对右上角做一次小 ROI OCR 复核（只读，无动作）
+                try:
+                    roi = img[0:int(0.22 * h), int(0.78 * w):w]
+                    if roi.size > 0:
+                        z = cv2.resize(roi, None, fx=2.0, fy=2.0, interpolation=cv2.INTER_CUBIC)
+                        for t in (self.ctx.vision.locate_all_texts(z, min_score=0.2, ocr_kwargs={"text_score": 0.28, "box_thresh": 0.3}) or []):
+                            if "CTRL" in (getattr(t, "text", "") or "").upper():
+                                ctrl_seen = True
+                                break
+                except Exception:  # noqa: BLE001
+                    pass
+            if not ctrl_seen:
+                return
+            # ② 金色高亮带（实机点亮时 CTRL 图标在 rx 0.875~0.93, ry 0.10~0.19，金色像素 116~146；未点亮 0~4）
+            crop = img[int(0.10 * h):int(0.19 * h), int(0.875 * w):int(0.93 * w)]
             if crop.size == 0:
                 return
             hsv = cv2.cvtColor(crop, cv2.COLOR_BGR2HSV)
             gold = int(np.count_nonzero(cv2.inRange(hsv, np.array([10, 80, 110]), np.array([35, 255, 255]))))
-            gray = cv2.cvtColor(crop, cv2.COLOR_BGR2GRAY)
-            bright = int(np.count_nonzero(gray > 110))
-            route_name = getattr(getattr(game_state, "route", None), "name", "")
-            if gold >= 45:
+            lit_threshold = max(40, int(0.00008 * h * w))
+            if gold >= lit_threshold:
                 self._speed_2x_fails = 0
                 return
-            if bright < 25:
-                return  # 本画面右上角没有倍速图标（大厅/选关/过渡）
-            # 2026/12/19 15:16 实锤：选路地图右上角没有倍速图标，但画面本身明亮使 bright 检查误通过，
-            # 反复按 CTRL 触发 StuckGuard。改为白名单：只在这些局内画面才尝试激活 2X。
-            _SPEED_SCENES_2X = {
-                "BATTLE", "CUTSCENE_DIALOG", "EVENT_CHOICE", "CAMP_SHOP",
-                "EPIPHANY_CARDS", "EPIPHANY_HERO", "EQUIP_ASSIGN", "SETTLEMENT_LOOT",
-                "TREATMENT_CENTER", "DREAM_MODE", "GALAXY_DISASTER",
-            }
-            if route_name not in _SPEED_SCENES_2X:
-                return
             fails = getattr(self, "_speed_2x_fails", 0)
-            if fails >= 6:
+            if fails >= 4:
                 return
             self._speed_2x_last_ts = now
             self._speed_2x_fails = fails + 1
-            logger.info(f"【全局2X】slot2 金色像素={gold}（未点亮）-> 按 CTRL 激活 2 倍速 [{route_name}]")
+            logger.info(f"【全局2X】右上角 CTRL 图标已确认，金色像素={gold}（<{lit_threshold} 未点亮）-> 按 CTRL 激活 2 倍速 [{route_name}]")
             self.ctx.input.tap_action("toggle_speed", delay_after=0.25, label="【全局2X】CTRL激活倍速")
         except Exception as e:  # noqa: BLE001
             logger.debug(f"【全局2X】检查失败（忽略）: {e}")
