@@ -542,7 +542,8 @@ class StoryPusher:
             try:
                 from ..core.sample_logger import SAMPLE_LOGGER
                 is_defeat = any(w in text_corpus for w in (
-                    "信號消失", "信号消失", "戰鬥失敗", "战斗失败", "全滅", "全灭", "崩潰", "崩溃"))
+                    "信號消失", "信号消失", "戰鬥失敗", "战斗失败", "全滅", "全灭", "崩潰", "崩溃",
+                    "失敗", "失败", "信媒消失", "信舰消失", "信能消失"))
                 SAMPLE_LOGGER.log("run_end", outcome="defeat" if is_defeat else "victory")
             except Exception:  # noqa: BLE001
                 pass
