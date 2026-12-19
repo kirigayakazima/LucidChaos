@@ -938,6 +938,12 @@ class StoryPusher:
                 logger.info("【灵光展示】战斗中检测到强化卡单卡展示弹窗（无手牌计数/HP）-> 按 ENTER 关闭推进...")
                 self.ctx.input.tap_action("confirm", delay_after=1.1, label="【灵光展示】ENTER关闭")
                 return True
+            # 2026/12/19 18:48 实机卡死 17+ 轮：装备详情弹窗（第二手段/天使之環 + 攻擎力/防力 + ENTER 返回）
+            # 被描述文字骗成战斗 → 每 10 秒空按 10 张牌+E。误进战斗处理也先按 ENTER 返回。
+            if self.battle_mgr.is_equip_detail_popup(raw_img, state):
+                logger.info("【装备详情】战斗中检测到装备/属性详情弹窗 -> 按 ENTER 返回（绝不出牌）...")
+                self.ctx.input.tap_action("confirm", delay_after=1.1, label="【装备详情】ENTER返回")
+                return True
             if auto_status == 'ACTIVE':
                 tries = getattr(self, "_smart_auto_off_tries", 0)
                 if tries < 2:

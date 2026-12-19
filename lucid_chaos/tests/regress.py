@@ -81,6 +81,8 @@ CASES = [
      "2026/12/19 18:11 实机：战后「獲得持續(持緯)效果/結晶化的記憶」奖励弹窗仅45分→UNKNOWN 空等；现按 ENTER 确认关闭推进"),
     ("epiphany_reveal_popup_live", "epiphany_reveal_popup_live.png", "__ANY__", "【灵光展示】ENTER关闭", "ok",
      "2026/12/19 18:15 实机卡死20轮：强化卡单卡展示弹窗线上OCR只读「靈光一罔+技能+持1回合」(无手牌计数/HP/CTRL)被eval_battle误判60分→智能出牌盲按1~10/E全被弹窗吃掉；现应走灵光展示ENTER关闭且eval_battle否决"),
+    ("equip_detail_popup_live", "equip_detail_popup_live.png", "__ANY__", "【装备详情】ENTER返回", "ok",
+     "2026/12/19 18:48 实机卡死17+轮：装备详情弹窗(第二手段/天使之環+攻擎力+82/防力+31+自身强化卡牌發时持缆1回合+ENTER返回+蜀特卡牌平均费用)被描述文字骗成BATTLE60→每10秒空按10张牌+E；现应走装备详情ENTER返回且eval_battle否决"),
     ("stage_map_chapter1", "stage_map_chapter1.png", "外层选关", "【外层选关】", "ok",
      "外侧选关（雪白大地图 + 一排关卡徽章；曾被'剧情对白演出'抢走路由去点屏幕中央）"),
     ("stage_map_drawer", "stage_map_drawer.png", "外层选关", "【关卡详情】", "ok",

@@ -876,6 +876,24 @@ class SceneRouter:
             return True
 
         # -------------------------------------------------------------
+        # 装备详情/属性预览弹窗（2026/12/19 18:48 实机卡死 17+ 轮）
+        #   画面：第二手段 攻擎力+82 / 天使之環 防力+31 / 自身强化卡牌發时，持缆1回合… / ENTER 返回 / 蜀特卡牌平均费用
+        #   曾被 eval_battle 误判 60 分 → 智能出牌每 ~10 秒空按 10 张牌 + E 连续 17+ 轮。
+        #   ENTER = 返回，直接按 ENTER 关闭；失败再 ESC。
+        # -------------------------------------------------------------
+        try:
+            from .evaluators import is_equip_detail_popup as _is_equip_detail
+            _equip_detail_hit = _is_equip_detail(text_corpus, ocr_targets or [])
+        except Exception:  # noqa: BLE001
+            _equip_detail_hit = False
+        if _equip_detail_hit:
+            self._record(state, "safety:equip_detail_return")
+            logger.info("【装备详情】检测到装备/属性详情弹窗（獨特卡牌平均費用+攻擎力/防力+返回）-> 按 ENTER 返回...")
+            if not self.ctx.input.tap_action("confirm", delay_after=1.1, label="【装备详情】ENTER返回"):
+                self.ctx.input.tap_action("cancel", delay_after=1.0, label="【装备详情】ESC返回")
+            return True
+
+        # -------------------------------------------------------------
         # 单卡「獲得卡牌」奖励弹窗（2026/12/19 17:31 实机卡死修复）
         #   事件「甘受污…强制獲得詛咒卡牌」后弹出：顶部中央「獲得卡牌」+ 单张卡面（名稱/消滅/說明文字）。
         #   OCR 常把標題读成「得卡牌」「獲卡牌」；此时 eval 只有 45 分→UNKNOWN 静默卡死。

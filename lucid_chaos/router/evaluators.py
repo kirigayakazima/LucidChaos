@@ -178,6 +178,52 @@ def is_epiphany_reveal_popup(text_corpus: str, ocr_targets: Optional[list] = Non
     return False
 
 
+# =====================================================================
+# 装备详情/属性预览弹窗（局内，ENTER 返回 / ESC 关闭）识别
+#   2026/12/19 18:48 实机卡死 17+ 轮：某次行动后弹出装备详情页，OCR：
+#     卡厄思梦境 | 3021/3042 | 525 | 第二手段 | 攻擎力 +82 | 自身额外攻擎傷害量+35%
+#     | 天使之環 | 防力 +31 | 自身强化卡牌發时，持缆1回合，自身傷害量 +30%
+#     | ENTER 返回 | 0.6 蜀特卡牌平均费用 +60
+#   eval_battle 因「持缆1回合/攻擎」等描述文字给 60 分 → 被当战斗中，智能出牌每 ~10 秒
+#   空按 10 张牌 + E 连续 17+ 轮（按键全被弹窗吃掉）。旧 relic_detail_close 只认「套裝效果」。
+#   判据（必须多项同时满足，防误伤真战斗/装备分配页）：
+#     ① 有「獨特卡牌平均費用」类 OCR 变体（蜀特/獨特/独特 卡牌平均费用）+ 底部「返回」提示；
+#     ② 无手牌计数 NN/10 与 CTRL 提示；
+#     ③ 画面有装备属性词（攻擎力/防力/攻擎傷害/强化卡牌發时/套装效果之一）或装备名+ENTER返回。
+# =====================================================================
+def is_equip_detail_popup(text_corpus: str, ocr_targets: Optional[list] = None) -> bool:
+    corpus = text_corpus or ""
+    targets = list(ocr_targets or [])
+    if not corpus and targets:
+        corpus = " ".join((getattr(t, "text", "") or "") for t in targets)
+    if not corpus:
+        return False
+    # ② 真战斗/分配页排除
+    if re.search(r"\b\d{1,2}\s*/\s*10\b", corpus) or any(k in corpus.upper() for k in ("F1", "F2", "F3", "CTRL")):
+        return False
+    if any(k in corpus for k in ("請選擇欲領取", "请选择欲领取", "配置隊伍", "配置队伍", "登場怪物", "登场怪物", "德朗商店")):
+        return False
+    # ②b 分配/领奖/二选一装备界面也带「獨特卡牌平均費用+攻擎力+ENTER 返回」，必须先排除：
+    #     - 「等級/等级」：角色等级行是分配领奖类（卡牌领奖/装备分配）独有；
+    #     - 「提煉/提炼/提烦」：二选一装备/神話上限界面的提煉按钮；
+    #     - 「欲領取/欲领取/領取卡牌/领取卡牌/卡牌獎勵/卡牌奖励/請選擇/请选择」：分配类提示。
+    #     （2026/12/19 回归实锤：card_reward_assign / card_assign_memory_no_skip /
+    #       equip_assign_mythic_limit / equip_2choice_battle_misroute 四例被过宽判据误杀。）
+    if any(k in corpus for k in ("等級", "等级", "提煉", "提炼", "提烦", "提練", "欲領取", "欲领取", "領取卡牌", "领取卡牌",
+                                  "卡牌獎勵", "卡牌奖励", "請選擇", "请选择", "套裝效果", "套装效果", "套裝推薦", "套装推荐")):
+        return False
+    # ① 独特卡牌平均费用 出现即强信号（仅装备/卡牌详情预览会显示）
+    _avg_cost = any(k in corpus for k in ("蜀特卡牌平均", "獨特卡牌平均", "独特卡牌平均", "特卡牌平均费用", "特卡牌平均費用"))
+    _attr = any(k in corpus for k in ("攻擎力", "攻击力", "攻擎傷害", "攻击伤害", "防力", "防御力", "防禦力", "强化卡牌", "強化卡牌", "套装效果", "套裝效果", "套装推荐", "套裝推薦"))
+    _ret = ("返回" in corpus) or any((getattr(t, "text", "") or "").strip().upper() == "ENTER" for t in targets)
+    if _avg_cost and (_attr or _ret or "返回" in corpus):
+        return True
+    # 无平均费用词但装备属性+返回提示同在（OCR 可能漏读费用行）
+    if _attr and "返回" in corpus and any(k in corpus for k in ("自身强化卡牌", "自身強化卡牌", "自身额外攻擎", "自身額外攻擎", "套装效果", "套裝效果")):
+        return True
+    return False
+
+
 class SceneEvaluators:
     @classmethod
     def _get_template(cls, rel_path: str) -> Optional[np.ndarray]:
@@ -759,6 +805,11 @@ class SceneEvaluators:
         #   展示弹窗没有手牌计数、没有左上 HP 数字、没有 F1/F2/F3/CTRL 键位（见 is_epiphany_reveal_popup）。
         if is_epiphany_reveal_popup(text_corpus, ocr_targets):
             return 0.0, {"veto": "epiphany_reveal_popup"}
+
+        # Veto（2026/12/19 18:48 实机卡死 17+ 轮）：装备详情/属性预览弹窗（第二手段/天使之環 + 攻擎力/防力 +
+        #   ENTER 返回 + 蜀特卡牌平均费用）被描述文字骗到 60 分 → 智能出牌每 10 秒空按 10 张牌 + E。
+        if is_equip_detail_popup(text_corpus, ocr_targets):
+            return 0.0, {"veto": "equip_detail_popup"}
 
         # Veto: 零号系统/卡厄思分支/大厅界面（背景科技台座边缘密度高，但包含零号系统/法典文字）
         if any(k in text_corpus for k in ["零號系統", "零号系统", "零號", "零号", "選擇法典", "选择法典", "法典紀錄", "備援協議", "卡厄思顯現", "卡厄思显现", "卡厄思", "方舟都市", "戰鬥員", "出擊"]):
