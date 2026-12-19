@@ -721,28 +721,24 @@ class StoryPusher:
             pod_rx = min(0.85, max(0.20, bx + 0.02))
             pod_ry = max(0.25, min(0.62, by - 0.10))
             self._therapy_empty_ticks = 0
+            # 2026/12/19 15:13 实锤：选中患者后底部会出现「消除記憶 30,000」费用（可点）且卡片变亮；
+            # 原逻辑每帧都先点卡片再点消除記憶，把已选中的状态反复重置，永远等不到确认弹窗。
+            # 现在：检测底部是否已显示费用数字 → 已选中就直接点消除記憶；未选中才去点卡片。
+            _cost_t = next(
+                (
+                    t for t in (targets or [])
+                    if re.search(r"[1-9]\d{0,2},?\d{3}", getattr(t, "text", "") or "")
+                    and 0.45 <= getattr(t, "center_rel", (0, 0))[0] <= 0.80
+                    and getattr(t, "center_rel", (0, 0))[1] >= 0.90
+                ),
+                None,
+            )
+            if _cost_t is not None:
+                logger.info(f"【治疗中心】已选中受创角色（费用 {getattr(_cost_t, 'text', '')} 已亮）-> 直接点击底部【消除記憶】...")
+                self.ctx.input.click_rel(0.550, 0.925, delay_after=0.9, label="【治疗中心】点击消除記憶")
+                return True
             logger.info(f"【治疗中心】检测到 {len(badges)} 位待治疗角色，选中第 1 位受创角色 (坐标: {pod_rx:.3f}, {pod_ry:.3f})...")
-            self.ctx.input.click_rel(pod_rx, pod_ry, delay_after=0.4, label="【治疗中心】选中受创角色")
-            time.sleep(0.3)
-
-            logger.info("【治疗中心】点击底部【消除記憶】按钮 (坐标: 0.550, 0.925)...")
-            # 优先通过 OCR 定位「消除記憶」
-            clicked_btn = False
-            for t in targets:
-                txt = getattr(t, "text", "") or ""
-                if "消除記憶" in txt or "消除记忆" in txt or "消除" in txt:
-                    tx, ty = getattr(t, "center_rel", (0.550, 0.925))
-                    if ty >= 0.85:
-                        self.ctx.input.click_rel(tx, ty, delay_after=0.5, label="【治疗中心】点击消除記憶")
-                        clicked_btn = True
-                        break
-            if not clicked_btn:
-                self.ctx.input.click_area_rel(0.48, 0.89, 0.65, 0.96, delay_after=0.5, label="【治疗中心】点击消除記憶")
-
-            time.sleep(0.5)
-            # 弹窗由本函数开头的 is_confirm_modal 分支在下一帧处理（OCR 定位橙色按钮 + ENTER）。
-            # 这里不再盲点 (0.660,0.701)：没有弹窗时那个坐标会点到背景/别的卡片造成误选。
-            logger.info("【治疗中心】已点消除記憶，等待消除記憶确认弹窗（下一帧自动识别确认）...")
+            self.ctx.input.click_rel(pod_rx, pod_ry, delay_after=0.5, label="【治疗中心】选中受创角色")
             return True
 
         # 3. 如果没有检测到任何受创角色徽章：
