@@ -137,7 +137,7 @@ CASES = [
      "局内事件选项含「選擇1張卡牌觸發靈光一閃」：绝不能被L1触发灵光一闪选牌劫持卡死 -> 必须路由到局内互动事件选第1项"),
     ("event_remove_option_no_shop_hijack", "event_remove_option_no_shop_hijack.png", "局内互动事件", "【事件框】", "ok",
      "局内事件含血条2322/2649与「移除1張所選卡牌」：绝不能被L1德朗商店货架劫持 -> 必须路由到局内互动事件"),
-    ("therapy_unselected_patient", "therapy_unselected_patient.png", "__ANY__", "【治療中心】选中首位角色", "ok",
+    ("therapy_unselected_patient", "therapy_unselected_patient.png", "__ANY__", "【治疗中心】选中受创角色", "ok",
      "治療中心未选患者且右上金币21269K：绝不能被21269K误判已选并死循环点灰色消除記憶(0.875偏上) -> 先点选首位角色"),
     ("pure_white_memory_click_close", "pure_white_memory_click_close.png", "__ANY__", "【弹窗】安全顶部空白处关闭", "ok",
      "獲得純白記憶弹窗仅写「點擊畫面可關閉視窗」(无ENTER标识)：绝不能只按ENTER空转 -> 必须点击画面关闭"),

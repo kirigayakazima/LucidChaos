@@ -494,40 +494,10 @@ class SceneRouter:
             self.ctx.input.click_rel(0.50, 0.50, delay_after=1.4, label="【治療中心】跳过治疗动画")
             return True
 
-        # 治療中心主界面：有崩溃角色则选中首位并点【消除記憶】，无崩溃角色则返回上一层
-        if "治療中心" in text_corpus and any(w in text_corpus for w in ["消除記憶", "消除记忆", "諮商", "商纪"]):
-            if any(w in text_corpus for w in ["無恢復中", "无恢復中", "无恢复中", "等待中"]):
-                logger.info("【治療中心】所有崩溃角色已治疗完毕（無恢復中的幹員）-> 点击左上角返回 (0.045, 0.093)...")
-                self._record(state, "safety:therapy_exit")
-                self.ctx.input.click_rel(0.045, 0.093, delay_after=1.5, label="【治療中心】返回")
-                return True
-            # 若底部【消除記憶】按钮区域(0.45<=x<=0.75, 0.85<=y<=0.97)已显示非零费用(如 30,000)，才直接点击；
-            # 绝不能全局匹配 text_corpus，否则右上角持有金币 21269K 会误触发导致未选患者死循环点灰色按钮！
-            has_cost = any(
-                bool(re.search(r"[1-9]\d*,?\d{3}", getattr(t, "text", "") or ""))
-                and 0.45 <= getattr(t, "center_rel", (0, 0))[0] <= 0.75
-                and 0.85 <= getattr(t, "center_rel", (0, 0))[1] <= 0.97
-                for t in (ocr_targets or [])
-            )
-            if has_cost:
-                erase_t = next(
-                    (
-                        t for t in (ocr_targets or [])
-                        if any(k in (getattr(t, "text", "") or "") for k in ("消除記憶", "消除记忆"))
-                        and 0.45 <= getattr(t, "center_rel", (0, 0))[0] <= 0.75
-                        and 0.85 <= getattr(t, "center_rel", (0, 0))[1] <= 0.97
-                    ),
-                    None,
-                )
-                ey = round(getattr(erase_t, "center_rel", (0.600, 0.926))[1], 3) if erase_t else 0.926
-                logger.info(f"【治療中心】已选中崩溃角色 -> 点击底部【消除記憶】(0.600, {ey})...")
-                self._record(state, "safety:therapy_click_erase")
-                self.ctx.input.click_rel(0.600, ey, delay_after=1.5, label="【治療中心】点击消除記憶")
-            else:
-                logger.info("【治療中心】检测到崩溃角色 -> 点选首位患者卡片 (0.420, 0.370)...")
-                self._record(state, "safety:therapy_select_patient")
-                self.ctx.input.click_rel(0.420, 0.370, delay_after=1.2, label="【治療中心】选中首位角色")
-            return True
+        # 治療中心主界面（2026/12/19 15:06 修复）：原先此处有一段内联"点选首位患者/点消除記憶"逻辑，
+        # 与 story_pusher.handle_treatment_center 的紫徽章坐标检测同时生效、互相打架（一个点(0.42,0.37)一个退出去），
+        # 导致治疗永远不成功+精神异常死循环。现统一交由 story_pusher.handle_treatment_center 全权处理：
+        #   - 用放宽后的紫色徽章区域定位受创角色头像 → 点选 → 点【消除記憶】→ 下一帧识别确认弹窗点橙色确认。
 
         # -------------------------------------------------------------
         # Universal Safety Check: 全力战界面（誤入全力戰內部/強敵挑戰，點擊左上角返回上層）

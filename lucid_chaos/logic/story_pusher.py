@@ -689,8 +689,12 @@ class StoryPusher:
             self.ctx.input.tap_action("confirm", delay_after=1.2, label="【治疗中心】ENTER确认消除")
             return True
 
-        # 2. 检测紫色深层创伤徽章（HSV: 125~165, S>=80, V>=80，区域: y 0.44~0.53, x 0.25~0.85）
-        crop = raw_img[int(0.44 * h):int(0.53 * h), int(0.25 * w):int(0.85 * w)]
+        # 2. 检测紫色深层创伤徽章（HSV: 125~165, S>=80, V>=80）
+        # 2026/12/19 15:05 实锤：徽章实际在 y≈0.53~0.58（患者卡底部），原写死 0.44~0.53 恰好切掉 → 永远判定"无受创角色"。
+        # 放宽到 y 0.38~0.64, x 0.15~0.90，并排除顶部/底部 UI 条。
+        _by1, _by2 = int(0.38 * h), int(0.64 * h)
+        _bx1, _bx2 = int(0.15 * w), int(0.90 * w)
+        crop = raw_img[_by1:_by2, _bx1:_bx2]
         hsv = cv2.cvtColor(crop, cv2.COLOR_BGR2HSV)
         mask = cv2.inRange(hsv, np.array([125, 80, 80]), np.array([165, 255, 255]))
         num_labels, labels, stats, centroids = cv2.connectedComponentsWithStats(mask)
@@ -698,8 +702,13 @@ class StoryPusher:
         for i in range(1, num_labels):
             area = stats[i, cv2.CC_STAT_AREA]
             if area > 100:
-                cx = int(0.25 * w + centroids[i][0])
-                cy = int(0.44 * h + centroids[i][1])
+                bw = stats[i, cv2.CC_STAT_WIDTH]
+                bh = stats[i, cv2.CC_STAT_HEIGHT]
+                # 创伤徽章是紧凑小方块（宽高 < 0.12 画布），排除横贯整行/超大的背景紫光条
+                if bw / w > 0.12 or bh / h > 0.14:
+                    continue
+                cx = _bx1 + centroids[i][0]
+                cy = _by1 + centroids[i][1]
                 badges.append((cx / w, cy / h, area))
 
         # 按从左到右排序
@@ -707,8 +716,10 @@ class StoryPusher:
 
         if badges:
             bx, by, area = badges[0]
-            pod_rx = min(0.85, max(0.20, bx + 0.08))
-            pod_ry = 0.360
+            # 2026/12/19 15:05 实锤：徽章在患者卡底部(≈y0.56)，角色头像卡在徽章上方；
+            # 原 (bx+0.08, 0.360) 点到了卡片上方空白。改为指向徽章正上方的头像区域。
+            pod_rx = min(0.85, max(0.20, bx + 0.02))
+            pod_ry = max(0.25, min(0.62, by - 0.10))
             self._therapy_empty_ticks = 0
             logger.info(f"【治疗中心】检测到 {len(badges)} 位待治疗角色，选中第 1 位受创角色 (坐标: {pod_rx:.3f}, {pod_ry:.3f})...")
             self.ctx.input.click_rel(pod_rx, pod_ry, delay_after=0.4, label="【治疗中心】选中受创角色")
@@ -728,11 +739,10 @@ class StoryPusher:
             if not clicked_btn:
                 self.ctx.input.click_area_rel(0.48, 0.89, 0.65, 0.96, delay_after=0.5, label="【治疗中心】点击消除記憶")
 
-            time.sleep(0.4)
-            # 弹窗弹出后立即辅助点击二次确认橙色按钮 (0.660, 0.701) 并发送 ENTER
-            logger.info("【治疗中心】点击二次确认弹窗橙色按钮 (0.660, 0.701) 并发送 ENTER...")
-            self.ctx.input.click_rel(0.660, 0.701, delay_after=0.4, label="【治疗中心】点击弹窗消除記憶")
-            self.ctx.input.tap_action("confirm", delay_after=1.0, label="【治疗中心】ENTER确认")
+            time.sleep(0.5)
+            # 弹窗由本函数开头的 is_confirm_modal 分支在下一帧处理（OCR 定位橙色按钮 + ENTER）。
+            # 这里不再盲点 (0.660,0.701)：没有弹窗时那个坐标会点到背景/别的卡片造成误选。
+            logger.info("【治疗中心】已点消除記憶，等待消除記憶确认弹窗（下一帧自动识别确认）...")
             return True
 
         # 3. 如果没有检测到任何受创角色徽章：
