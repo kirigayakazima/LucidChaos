@@ -1117,7 +1117,7 @@ class NodeDecisionEngine:
             targets_ep = getattr(state, "targets", None) or []
 
             # A. 开局命运 3 选 1（選擇您的命運）：优先选「移除卡牌 / 刪除 / 忘卻」(+100)，并交由 AlphaChaos v5 PPO 评估
-            is_opening_destiny = any(w in tc_ep for w in ("選擇您的命運", "选择您的命运", "您的命運", "您的命运", "欲適用的命運"))
+            is_opening_destiny = any(w in tc_ep for w in ("選擇您的命運", "选择您的命运", "您的命運", "您的命运", "欲適用的命運", "您的命", "命谨", "命謹", "撰摆您的命", "撰摆"))
             if is_opening_destiny:
                 destiny_kws = {"移除": 100, "刪除": 95, "删除": 95, "忘卻": 95, "忘却": 95, "靈光一閃": 70, "灵光一闪": 70, "裝備": 55, "装备": 55, "金幣": 40, "金币": 40}
                 opts_vec = []

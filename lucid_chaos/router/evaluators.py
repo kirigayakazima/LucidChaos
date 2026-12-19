@@ -166,6 +166,13 @@ class SceneEvaluators:
         score = 0.0
         h, w = img_bgr.shape[:2]
 
+        # 否决：开局「選擇您的命運」3选1（2026/12/19 14:41 实锤）。OCR 常把标题认成
+        #   「撰摆您的命谨」，命运关键词失配；而卡面「最大HP增加10%」命中 choice_words 的"最大HP"
+        #   被误判成事件框按选项1十次卡死。这里用模糊锚点「您的命/命谨」硬否决，交给命运选牌处理。
+        if any(k in text_corpus for k in ("選擇您的命運", "选择您的命运", "您的命運", "您的命运", "您的命",
+                                          "命谨", "命謹", "欲適用的命運", "欲适用的命运", "撰摆您的命", "選擇命運", "选择命运")):
+            return 0.0, {"veto": "fate_select_screen"}
+
         # Feature 1: Option dialogue bubbles in lower half [0.65 <= ry <= 0.95, 0.10 <= rx <= 0.90]
         choice_targets = [t for t in ocr_targets if 0.65 <= t.center_rel[1] <= 0.95 and 0.10 <= t.center_rel[0] <= 0.90]
         # 关键字表（真机补充）：`事件/觸發/触发/互動/互动` 是**局内交互提示框**最常见的词。
@@ -327,7 +334,7 @@ class SceneEvaluators:
             score += 90.0
         elif any(k in text_corpus for k in ["請選擇靈光一閃效果", "请选择灵光一闪效果", "選擇靈光一閃效果", "选择灵光一闪效果"]):
             score += 80.0
-        elif any(k in text_corpus for k in ["選擇您的命運", "选择您的命运", "您的命運", "您的命运", "選擇命運", "选择命运", "欲適用的命運", "欲适用的命运"]):
+        elif any(k in text_corpus for k in ["選擇您的命運", "选择您的命运", "您的命運", "您的命运", "選擇命運", "选择命运", "欲適用的命運", "欲适用的命运", "您的命", "命谨", "命謹", "撰摆您的命", "撰摆"]):
             score += 90.0
         elif any(k in text_corpus for k in ["命運卡牌", "命运卡牌", "命運效果", "命运效果"]) and any(k in text_corpus for k in ["ENTER", "F1", "AP1", "確認", "确认"]):
             score += 85.0
