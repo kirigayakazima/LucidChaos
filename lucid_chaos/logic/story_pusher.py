@@ -927,6 +927,11 @@ class StoryPusher:
                 logger.warning(f"【战斗护栏】画面缺少战斗证据（无 HP/手牌计数/回合文本）-> 拒绝出牌，等待下一帧...")
                 time.sleep(0.6)
                 return True
+            # 2026/12/19 P0：结束回合确认框优先处理（上一帧按 E 后弹出，下一帧可能晚于 0.5s 才渲染出来）
+            if self.battle_mgr.is_end_turn_confirm(raw_img, state):
+                logger.info("【回合结束】检测到『是否要在不使用它們的情況下結束這回合？』确认框 -> 按 ENTER 确认结束回合...")
+                self.ctx.input.tap_action("confirm", delay_after=1.2, label="【战斗】ENTER确认结束回合")
+                return True
             if auto_status == 'ACTIVE':
                 tries = getattr(self, "_smart_auto_off_tries", 0)
                 if tries < 2:

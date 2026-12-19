@@ -473,6 +473,23 @@ class BattleManager:
 
         return int(0.855 * w), y1_a, int(0.905 * w), y2_a, 0.879, ry_auto
 
+    @staticmethod
+    def is_end_turn_confirm(raw_img: Optional[np.ndarray] = None, state: Optional[GameState] = None) -> bool:
+        """识别『是否要在不使用它們的情況下結束這回合？』确认框（2026/12/19 P0）。
+
+        特征（真机夹具 battle_endturn_confirm.png OCR 实测）：
+          目前遺有可用的卡牌在手牌中 / 是否要在不使用它們的情況下結束這回合？
+          ENTER(确认) / 取消(ESC)。
+        只读 state.raw_texts（全屏 OCR 已有），不额外做 OCR。
+        """
+        corpus = " ".join(getattr(state, "raw_texts", None) or []) if state is not None else ""
+        if not corpus:
+            return False
+        return any(w in corpus for w in (
+            "結束這回合", "结束这回合", "不使用它們", "不使用它们", "不使用他们",
+            "目前還有可用", "目前还有可用", "目前遗有可用", "目前還有可用的卡牌",
+        ))
+
     def inspect_auto_battle_status(self, raw_img: np.ndarray) -> str:
         """
         判断右上角【自动战斗(AUTO)】按钮的状态（区域 rx 0.855~0.905, ry 0.025~0.085）。
@@ -878,6 +895,23 @@ class BattleManager:
 
         h, w = raw_img.shape[:2]
         text_corpus = " ".join(state.raw_texts)
+
+        # 2026/12/19 P0：结束回合确认框「是否要在不使用它們的情況下結束這回合？」(ENTER 确认 / ESC 取消)。
+        # 每回合首次进入 play_round 时先识别一次：若画面正停在该确认框（上一帧按 E 后 0.5s 内未及确认/慢帧），
+        # 直接按 ENTER 确认，绝不把确认框当战斗画面再出一轮牌。
+        if self.is_end_turn_confirm(raw_img, state):
+            logger.info("【回合结束】检测到『是否要在不使用它們的情況下結束這回合？』确认框 -> 按 ENTER 确认结束回合...")
+            self.ctx.input.tap_action("confirm", delay_after=1.2, label="【战斗】ENTER确认结束回合")
+            return True
+        # 单场战斗熔断：round_count 只在结算界面重置；若同一场战斗连续执行 >200 轮（正常 3-8 轮）
+        # 说明画面卡在战斗态空转（既未胜也未败）→ 记录告警并停止智能出牌，交由看门狗/主人处理。
+        if self.round_count > 200:
+            if not getattr(self, "_round_limit_warned", False):
+                self._round_limit_warned = True
+                logger.error(f"【战斗熔断】同一场战斗已执行 {self.round_count} 轮仍未结束 -> 停止智能出牌，等待看门狗处理...")
+            time.sleep(1.0)
+            return True
+        self._round_limit_warned = False
 
         # -------------------------------------------------------------
         # 0. Check if Epiphany (靈光一閃) is visible during combat
