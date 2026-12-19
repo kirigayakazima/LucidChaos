@@ -857,6 +857,25 @@ class SceneRouter:
             return True
 
         # -------------------------------------------------------------
+        # 「灵光一閃」强化卡单卡展示弹窗（2026/12/19 18:15 实机卡死修复）
+        #   线上 OCR 只读到顶部「靈光一罔」+ 卡面描述（「技能」「持1回合，友軍治瘾量 +50%」），
+        #   读不到底部「點擊畫面可關閉視窗。ENTER」→ 上面两条弹窗分支都没命中；
+        #   而描述文字让 eval_battle 误给 60 分 → 智能出牌盲按 1~10/E 20 轮（全被弹窗吃掉）。
+        #   判据见 evaluators.is_epiphany_reveal_popup：顶部居中灵光标题 + 无手牌计数/HP/F1-F3/CTRL。
+        # -------------------------------------------------------------
+        try:
+            from .evaluators import is_epiphany_reveal_popup as _is_reveal
+            _reveal_hit = _is_reveal(text_corpus, ocr_targets or [])
+        except Exception:  # noqa: BLE001
+            _reveal_hit = False
+        if _reveal_hit:
+            self._record(state, "safety:epiphany_reveal_confirm")
+            logger.info("【灵光展示】检测到强化卡单卡展示弹窗（无手牌计数/HP）-> 按 ENTER 关闭推进...")
+            if not self.ctx.input.tap_action("confirm", delay_after=1.1, label="【灵光展示】ENTER关闭"):
+                self.ctx.input.click_rel(0.50, 0.50, delay_after=1.1, label="【灵光展示】点击画面关闭")
+            return True
+
+        # -------------------------------------------------------------
         # 单卡「獲得卡牌」奖励弹窗（2026/12/19 17:31 实机卡死修复）
         #   事件「甘受污…强制獲得詛咒卡牌」后弹出：顶部中央「獲得卡牌」+ 单张卡面（名稱/消滅/說明文字）。
         #   OCR 常把標題读成「得卡牌」「獲卡牌」；此时 eval 只有 45 分→UNKNOWN 静默卡死。

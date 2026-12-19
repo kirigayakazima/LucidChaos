@@ -932,6 +932,12 @@ class StoryPusher:
                 logger.info("【回合结束】检测到『是否要在不使用它們的情況下結束這回合？』确认框 -> 按 ENTER 确认结束回合...")
                 self.ctx.input.tap_action("confirm", delay_after=1.2, label="【战斗】ENTER确认结束回合")
                 return True
+            # 2026/12/19 18:15 实机卡死：灵光强化卡单卡展示弹窗（顶部「靈光一罔」+「技能」「持1回合」描述，
+            # 线上 OCR 读不到底部关闭提示）曾被当战斗 → 盲按 1~10/E 20 轮全被弹窗吃掉。这里先按 ENTER 关闭。
+            if self.battle_mgr.is_epiphany_reveal_popup(raw_img, state):
+                logger.info("【灵光展示】战斗中检测到强化卡单卡展示弹窗（无手牌计数/HP）-> 按 ENTER 关闭推进...")
+                self.ctx.input.tap_action("confirm", delay_after=1.1, label="【灵光展示】ENTER关闭")
+                return True
             if auto_status == 'ACTIVE':
                 tries = getattr(self, "_smart_auto_off_tries", 0)
                 if tries < 2:

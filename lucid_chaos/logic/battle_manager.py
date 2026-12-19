@@ -490,6 +490,21 @@ class BattleManager:
             "目前還有可用", "目前还有可用", "目前遗有可用", "目前還有可用的卡牌",
         ))
 
+    @staticmethod
+    def is_epiphany_reveal_popup(raw_img: Optional[np.ndarray] = None, state: Optional[GameState] = None) -> bool:
+        """『灵光一閃』强化卡单卡展示弹窗（2026/12/19 18:15 实机卡死）。
+
+        线上 OCR 只读到顶部「靈光一罔」+ 卡面「技能 / 持1回合，友軍治瘾量 +50%」，读不到底部关闭提示，
+        曾被误判成战斗 → 盲按 1~10/E 20 轮。判据见 evaluators.is_epiphany_reveal_popup。
+        """
+        if state is None:
+            return False
+        try:
+            from ..router.evaluators import is_epiphany_reveal_popup as _is_reveal
+            return bool(_is_reveal(" ".join(getattr(state, "raw_texts", None) or []), getattr(state, "targets", None) or []))
+        except Exception:  # noqa: BLE001
+            return False
+
     def inspect_auto_battle_status(self, raw_img: np.ndarray) -> str:
         """
         判断右上角【自动战斗(AUTO)】按钮的状态（区域 rx 0.855~0.905, ry 0.025~0.085）。
@@ -903,6 +918,11 @@ class BattleManager:
         if self.is_end_turn_confirm(raw_img, state):
             logger.info("【回合结束】检测到『是否要在不使用它們的情況下結束這回合？』确认框 -> 按 ENTER 确认结束回合...")
             self.ctx.input.tap_action("confirm", delay_after=1.2, label="【战斗】ENTER确认结束回合")
+            return True
+        # 2026/12/19 18:15 实机：强化卡「单卡展示弹窗」曾被当战斗盲按 20 轮 -> 一旦误进也先按 ENTER 关闭推进
+        if self.is_epiphany_reveal_popup(raw_img, state):
+            logger.info("【灵光展示】play_round 检测到强化卡展示弹窗 -> 按 ENTER 关闭推进（绝不出牌）...")
+            self.ctx.input.tap_action("confirm", delay_after=1.1, label="【灵光展示】ENTER关闭")
             return True
         # 单场战斗熔断：round_count 只在结算界面重置；若同一场战斗连续执行 >200 轮（正常 3-8 轮）
         # 说明画面卡在战斗态空转（既未胜也未败）→ 记录告警并停止智能出牌，交由看门狗/主人处理。

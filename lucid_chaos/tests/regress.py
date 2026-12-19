@@ -79,6 +79,8 @@ CASES = [
      "2026/12/19 18:00 实机：战斗中画面被弱青+箭头补证误判肉鸽选路 60 分→反复按1/2/3不出牌；现应判战斗中并走智能出牌"),
     ("buff_obtained_popup", "buff_obtained_popup_181157.png", "__ANY__", "【獲得持續效果】ENTER确认", "ok",
      "2026/12/19 18:11 实机：战后「獲得持續(持緯)效果/結晶化的記憶」奖励弹窗仅45分→UNKNOWN 空等；现按 ENTER 确认关闭推进"),
+    ("epiphany_reveal_popup_live", "epiphany_reveal_popup_live.png", "__ANY__", "【灵光展示】ENTER关闭", "ok",
+     "2026/12/19 18:15 实机卡死20轮：强化卡单卡展示弹窗线上OCR只读「靈光一罔+技能+持1回合」(无手牌计数/HP/CTRL)被eval_battle误判60分→智能出牌盲按1~10/E全被弹窗吃掉；现应走灵光展示ENTER关闭且eval_battle否决"),
     ("stage_map_chapter1", "stage_map_chapter1.png", "外层选关", "【外层选关】", "ok",
      "外侧选关（雪白大地图 + 一排关卡徽章；曾被'剧情对白演出'抢走路由去点屏幕中央）"),
     ("stage_map_drawer", "stage_map_drawer.png", "外层选关", "【关卡详情】", "ok",

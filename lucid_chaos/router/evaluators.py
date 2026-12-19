@@ -133,6 +133,51 @@ def is_roster_or_profile(text_corpus: str, ocr_targets: Optional[list] = None) -
     return False, evidence
 
 
+# =====================================================================
+# 「灵光一闪」强化卡展示弹窗（单卡展示，ENTER 关闭）识别（2026/12/19 18:15 实机卡死实锤）
+#   现象：选完强化后弹出单卡说明：顶部中央「靈光一罔」(OCR 把 閃 读成 罔/阁)、卡名、类型「技能」、
+#   描述「持1回合，友軍治瘾量 +50%」「持1回合，得士氣1」。线上 OCR 常读不到底部
+#   「點擊畫面可關閉視窗。ENTER」；而描述里的「持1回合」「技能」让 eval_battle 误给 60 分 →
+#   机器人把它当战斗，盲按 1~10/E 达 20 轮（按键全被弹窗吃掉），看门狗 370s 超时也无效。
+#   判据（必须全部满足，绝不误伤真战斗）：
+#     ① 顶部中央标题是灵光类（靈光一/灵光一/光一罔/光一阁/光一閣/靈光一罔…），rx 0.30~0.70, ry<=0.28；
+#     ② 没有手牌计数 NN/10（真战斗一定有 06/10、00/10 或 07/10 这类底部计数）；
+#     ③ 没有左上 HP 数字 a/b（真战斗 HUD 有 2657/2657 等）；
+#     ④ 不含「查看內容/CAPS/請選擇/欲獲得/查看内容」等三选一/牌组界面词。
+#   注：三选一界面 EPIPHANY_CARDS 会有「查看內容/CAPS」且有 3 张卡列，被 ④ 排除；
+#       真实战斗中若恰好有「靈光一」字样也无顶部居中标题+手牌计数，被 ②③ 排除。
+# =====================================================================
+def is_epiphany_reveal_popup(text_corpus: str, ocr_targets: Optional[list] = None) -> bool:
+    corpus = text_corpus or ""
+    targets = list(ocr_targets or [])
+    if not corpus and targets:
+        corpus = " ".join((getattr(t, "text", "") or "") for t in targets)
+    if not corpus:
+        return False
+    # ④ 排除三选一/牌组选牌/查看内容界面
+    if any(k in corpus for k in ("查看內容", "查看内容", "CAPS", "請選擇", "请选择", "欲獲得", "欲获得", "欲觸發", "欲触发", "選擇卡牌", "选择卡牌")):
+        return False
+    # ② ③ 真战斗一定有手牌计数或 HP 数字（任一出现即不是展示弹窗）
+    if re.search(r"\b\d{1,2}\s*/\s*(?:10|12)\b", corpus) or re.search(r"\d{3,5}\s*/\s*\d{3,5}", corpus):
+        return False
+    # 真战斗的特征键位 F1/F2/F3 或 CTRL 提示（展示弹窗只有 ENTER/点画面）
+    if any(k in corpus.upper() for k in ("F1", "F2", "F3", "CTRL")):
+        return False
+    # ① 顶部中央灵光系标题（容忍 OCR 变体：靈光一罔 / 靈光一閃 / 灵光一 / 光一閣 / 光一罔 / 雾光一閣）
+    _title_words = ("靈光一", "灵光一", "光一罔", "光一閣", "光一阁", "光一冈", "光一冈", "雾光一", "霧光一", "靈光一閃", "灵光一闪")
+    for t in targets:
+        txt = (getattr(t, "text", "") or "").strip()
+        rx, ry = getattr(t, "center_rel", (0.5, 1.0))
+        if not txt or len(txt) > 10:
+            continue
+        if any(w in txt for w in _title_words) and 0.30 <= rx <= 0.70 and ry <= 0.28:
+            return True
+    # 没有 targets 坐标时（纯文本调用）退化为：文本含顶部标题词 + 卡面描述「持N回合」+ 无战斗计数
+    if not targets and any(w in corpus for w in _title_words) and re.search(r"持\s*\d+\s*回合", corpus):
+        return True
+    return False
+
+
 class SceneEvaluators:
     @classmethod
     def _get_template(cls, rel_path: str) -> Optional[np.ndarray]:
@@ -708,6 +753,12 @@ class SceneEvaluators:
             )
         ):
             return 0.0, {"veto": "fate_select_screen"}
+
+        # Veto（2026/12/19 18:15 实机卡死）：灵光强化卡「单卡展示弹窗」——顶部居中「靈光一罔」+ 卡面描述
+        #   「持1回合…技能…」被旧逻辑当战斗 HUD 文本给 60 分 → 智能出牌盲按 1~10/E 20 轮全被弹窗吃掉。
+        #   展示弹窗没有手牌计数、没有左上 HP 数字、没有 F1/F2/F3/CTRL 键位（见 is_epiphany_reveal_popup）。
+        if is_epiphany_reveal_popup(text_corpus, ocr_targets):
+            return 0.0, {"veto": "epiphany_reveal_popup"}
 
         # Veto: 零号系统/卡厄思分支/大厅界面（背景科技台座边缘密度高，但包含零号系统/法典文字）
         if any(k in text_corpus for k in ["零號系統", "零号系统", "零號", "零号", "選擇法典", "选择法典", "法典紀錄", "備援協議", "卡厄思顯現", "卡厄思显现", "卡厄思", "方舟都市", "戰鬥員", "出擊"]):
