@@ -187,6 +187,25 @@ class SceneRouter:
             return True
 
         # -------------------------------------------------------------
+        # 非战斗误入护栏：戰鬥員列表/名册界面（2026/12/19 13:47 实锤）
+        #   名册卡片网格让 eval_battle 拿到 80 分，智能出牌把角色名当手牌盲按 82 轮。
+        #   eval_battle 已加硬否决；这里再兜底：OCR 看到名册特征就按 ESC 退回上一层。
+        # -------------------------------------------------------------
+        _roster_hit = any(k in text_corpus for k in ("戰鬥員列表", "战斗员列表", "戟闺眞列表", "戟闺真列表", "戟闺真列表")) or (
+            "列表" in text_corpus and any(k in text_corpus for k in ("等級", "等级", "培育", "同步", "共鳴", "共鸣", "全部"))
+        )
+        if _roster_hit:
+            _now_r = time.time()
+            if _now_r - getattr(self, "_roster_back_ts", 0.0) > 3.0:
+                self._roster_back_ts = _now_r
+                logger.warning("【非战斗误入】检测到戰鬥員列表界面 -> 按 ESC 返回上一层（绝不出牌）...")
+                self._record(state, "safety:roster_list_back")
+                self.ctx.input.tap_action("cancel", delay_after=1.2, label="【战斗员列表】返回(ESC)")
+            else:
+                time.sleep(0.5)
+            return True
+
+        # -------------------------------------------------------------
         # Universal Safety Check: 游戏设置/系统设置弹窗（ESC误按导致开启「圖像設定」等）
         # 真机证据：ESC导致打开了「圖像設定」，包含「解析度」「全螢幕」「水面反射」等。
         # 弹窗右上角有 [X] (约 rx: 0.938, ry: 0.095)，官方快捷键也是 ESC。

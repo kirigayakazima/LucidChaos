@@ -894,6 +894,23 @@ class StoryPusher:
         # 且普通战在 AUTO 关闭时脚本只会傻等。这里把普通战与首领战（boss_action=auto）
         # 一律改为脚本按战术序列接管出牌（combat_planner.optimize_hand_order 的分层连携）。
         if self.battle_action == "smart" and (not is_boss or self.boss_action == "auto"):
+            # 战斗证据护栏（2026/12/19 13:47 实锤）：戰鬥員列表被误判成战斗后，
+            # 智能出牌把角色名当手牌盲按 82 轮。没有战斗证据就绝不出牌。
+            _roster_hit = any(k in text_corpus for k in ("戰鬥員列表", "战斗员列表", "戟闺眞列表", "戟闺真列表")) or (
+                "列表" in text_corpus and any(k in text_corpus for k in ("等級", "等级", "培育", "同步", "全部"))
+            )
+            if _roster_hit:
+                logger.warning("【战斗护栏】检测到戰鬥員列表界面（非战斗误路由）-> 拒绝出牌，按 ESC 返回...")
+                self.ctx.input.tap_action("cancel", delay_after=1.2, label="【战斗员列表】返回(ESC)")
+                return True
+            _battle_evidence = bool(re.search(r"\d+\s*/\s*\d+", text_corpus)) or any(
+                k in text_corpus for k in ("回合", "結束", "结束", "手牌", "費用", "费用", "點數", "点数",
+                                           "攻擊", "攻击", "技能", "強化", "强化", "EP", "連鎖", "连锁", "自動", "自动")
+            )
+            if not _battle_evidence:
+                logger.warning(f"【战斗护栏】画面缺少战斗证据（无 HP/手牌计数/回合文本）-> 拒绝出牌，等待下一帧...")
+                time.sleep(0.6)
+                return True
             if auto_status == 'ACTIVE':
                 tries = getattr(self, "_smart_auto_off_tries", 0)
                 if tries < 2:

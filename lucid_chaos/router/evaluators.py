@@ -370,6 +370,17 @@ class SceneEvaluators:
         if has_refine_hsv or any(k in text_corpus for k in ("提煉", "提炼", "提烦", "提練", "獨特卡牌平均", "独特卡牌平均", "請選擇裝備", "请选择装备", "請選擇戰鬥員", "请选择战斗员")):
             return 0.0, {'veto': 'equip_refine_screen'}
 
+        # 否决：戰鬥員列表/名册界面（2026/12/19 13:47 实锤）：
+        #   一排排角色卡让底部边缘密度高达 0.135、顶部粉色头像条 boss_pink=0.078，
+        #   OCR 把「戰鬥員列表」读成「戟闺眞列表」→ 拿到 80 分被误判成战斗，
+        #   智能出牌把「德蕾莎/米卡/小春/等级60」当手牌盲按 82 轮。这里硬否决。
+        _roster_markers = ("戰鬥員列表", "战斗员列表", "戟闺眞列表", "戟闺真列表", "戟闺真列表")
+        if any(k in text_corpus for k in _roster_markers) or (
+            "列表" in text_corpus
+            and any(k in text_corpus for k in ("等級", "等级", "培育", "同步", "共鳴", "共鸣", "全部"))
+        ):
+            return 0.0, {'veto': 'roster_list_screen'}
+
         # 否决：航点/事件交互框（背景雪地裂纹会让 hand_edge>=0.08，且右上 R 亮着，但无 EP/回合/手牌计数）
         if any(k in text_corpus for k in ("航點", "航点", "用航點", "啟用航點", "启用航点")) and not (
             any(k in text_corpus for k in ("EP", "回合", "TURN", "連鎖結晶", "连锁结晶", "結束這回合", "结束这回合"))
@@ -1052,4 +1063,3 @@ class SceneEvaluators:
             score -= 80.0
 
         return max(0.0, min(100.0, score)), det
-
