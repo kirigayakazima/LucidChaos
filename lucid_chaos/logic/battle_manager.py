@@ -1108,7 +1108,10 @@ class BattleManager:
         #    这样"能打的牌一定都打完"（修掉之前"牌没打完就退出"的 bug）。
         # -------------------------------------------------------------
         played = 0
-        cur_hand_count = hand_count if hand_known else None
+        # 主人 2026/12/19 修：hand_count 是幽灵变量（_analyze_hand_cards 并不返回它），
+        # 之前 hand_known=False 时条件短路侥幸不炸；OCR 一读到手牌数就 NameError 崩掉整局。
+        # sorted_cards 即全部手牌位（未过滤），len() 就是本轮手牌数。
+        cur_hand_count = len(sorted_cards) if hand_known else None
         for q_i, c in enumerate(play_queue):
             play_idx = max(1, min(self.MAX_HAND, int(c['index'])))
             c_desc = f"#{play_idx} [{c['type']}:{c['title'] or '手牌'}] (费用={c['cost']})"
