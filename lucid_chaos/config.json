@@ -59,8 +59,10 @@
   },
   "main_story": {
     "auto_skip_dialog": true,
-    "boss_action": "advisor",
+    "boss_action": "auto",
+    "battle_action": "smart",
     "_boss_action_note": "advisor=参谋长模式(BOSS战不自动点击，仅实时出牌/机制浮窗建议交由主人手动); auto=自动出牌; pause=暂停等待手动",
+    "_battle_action_note": "native_auto=原生AUTO托管(旧); smart=脚本按战术序列接管出牌(回AP→叠剑穗/凝聚→清手牌合体→明灭剑斩杀)，2026/12/19 LV130调优启用",
     "auto_speed": true
   },
   "reroll": {
@@ -201,9 +203,10 @@
     "_note": "凡是中立卡牌奖励一律按F1跳过，不保存至角色卡组"
   },
   "camp": {
-    "preferred_action": "training",
+    "preferred_action": "auto",
     "low_hp_threshold": 0.3,
-    "low_hp_action": "rest"
+    "low_hp_action": "rest",
+    "_preferred_action_note": "auto=HP>=50%时优先冥想(降压力,防精神崩溃)否则免费休息; meditation=总冥想; rest=总免费休息。注意：绝不选訓練(50g买中立卡)"
   },
   "dungeon": {
     "stop_at": "none",

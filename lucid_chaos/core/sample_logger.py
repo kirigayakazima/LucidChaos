@@ -77,7 +77,13 @@ def analyze_samples(path: Optional[Path] = None, prior_alpha: float = 2.0, prior
             rid = str(rec.get("run_id", ""))
             ev = rec.get("event", "")
             if ev == "run_end":
-                run_outcomes[rid] = 1 if rec.get("outcome") == "victory" else 0
+                # trauma/defeat 粘性（主人 2026/12/19）：任一次崩溃/失败即判定该局为败，
+                # 不被后到的 victory 覆盖；反之 victory 只在未定局时置 1。
+                outcome = rec.get("outcome")
+                if outcome == "victory":
+                    run_outcomes.setdefault(rid, 1)
+                else:
+                    run_outcomes[rid] = 0
             elif ev in ("epiphany_pick", "equip_pick", "route_pick"):
                 for h in (rec.get("hits") or []):
                     run_tags[rid].add(str(h))

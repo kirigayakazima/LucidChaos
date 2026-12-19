@@ -149,6 +149,26 @@ AUTO_GT = {
     "20261218-191600_EVENT_局内互动事件_stuck4.png": "__SKIP__",
     "20261218-191601_EVENT_局内互动事件_stuck5.png": "__SKIP__",
     "20261218-191603_EVENT_局内互动事件_stuck6.png": "__SKIP__",
+    # 2026-12-19 LV130 局新增采集：人工看图 + OCR 核对后标注。
+    "20261219-093226_MAP_NAVIGATION_肉鸽选路.png": "ROGUELIKE_MAP",
+    "20261219-093230_EVENT_局内互动事件.png": "EVENT_CHOICE",
+    "20261219-093232_EPIPHANY_SELECTION_灵光一闪选牌.png": "EPIPHANY_CARDS",
+    "20261219-093238_EPIPHANY_SELECTION_灵光一闪选人.png": "EPIPHANY_HERO",
+    "20261219-093243_DIALOG_剧情对白演出.png": "CUTSCENE_DIALOG",
+    "20261219-093250_EQUIP_SELECTION_获得装备分配.png": "EQUIP_ASSIGN",
+    "20261219-093255_BATTLE_战斗中.png": "BATTLE",
+    "20261219-093539_CAMP_营地与商店.png": "CAMP_SHOP",
+    "20261219-094628_EPIPHANY_SELECTION_-.png": "EPIPHANY_CARDS",
+    "20261219-094642_EVENT_-.png": "EVENT_CHOICE",
+    # 弹窗/浮层帧（非完整场景，不当训练样本）：
+    # - 093228 卡厄思资讯面板(End/撤退)、093234 获得卡牌弹窗、093256 純白記憶弹窗；
+    # - 095851/53/55 TIP 教程浮层（曾被误判 EVENT_CHOICE 后空点 3 轮，路由层已加规则拦截）。
+    "20261219-093228_VICTORY_SETTLEMENT_-.png": "__SKIP__",
+    "20261219-093234_BATTLE_-.png": "__SKIP__",
+    "20261219-093256_DIALOG_-.png": "__SKIP__",
+    "20261219-095851_EVENT_局内互动事件_stuck4.png": "__SKIP__",
+    "20261219-095853_EVENT_局内互动事件_stuck5.png": "__SKIP__",
+    "20261219-095855_EVENT_局内互动事件_stuck6.png": "__SKIP__",
 }
 
 

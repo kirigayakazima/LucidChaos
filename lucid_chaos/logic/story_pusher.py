@@ -36,6 +36,10 @@ class StoryPusher:
         self.config = config
         story_cfg = config.get("main_story", {})
         self.boss_action = story_cfg.get("boss_action", "pause")
+        # 战斗出牌模式（主人 2026/12/19 调优，LV130 连续精神崩溃）：
+        #   native_auto —— 原生 AUTO 托管（旧行为，默认）
+        #   smart      —— 脚本按战术序列接管出牌（回AP→叠劍穗/凝聚→清手牌合体→明滅劍斩杀）
+        self.battle_action = str(story_cfg.get("battle_action", "native_auto")).strip().lower()
         self.auto_speed = story_cfg.get("auto_speed", True)
         self.map_swipe_count = 0
         from .path_planner import PathPlanner
@@ -505,6 +509,21 @@ class StoryPusher:
             self.map_swipe_count = 0
             return True
 
+    def _save_run_evidence(self, tag: str, text_corpus: str, raw_img) -> None:
+        """P3 遥测：结算/失败点自动存整帧截图 + OCR 文本，事后可精确定位死因。"""
+        try:
+            import time as _time
+            from pathlib import Path as _Path
+            ev_dir = _Path(__file__).resolve().parent.parent.parent / "runs" / "failures"
+            ev_dir.mkdir(parents=True, exist_ok=True)
+            ts = _time.strftime("%Y%m%d-%H%M%S")
+            if raw_img is not None and getattr(raw_img, "size", 0):
+                cv2.imencode(".png", raw_img)[1].tofile(str(ev_dir / f"{tag}_{ts}.png"))
+            (ev_dir / f"{tag}_{ts}.txt").write_text(text_corpus[:4000], encoding="utf-8")
+            logger.info(f"【遥测】已保存结算证据 -> runs/failures/{tag}_{ts}.png/.txt")
+        except Exception as e:  # noqa: BLE001
+            logger.debug(f"【遥测】保存结算证据失败（忽略）: {e}")
+
     def handle_settlement(self, state: GameState, raw_img: Optional[np.ndarray] = None) -> bool:
         """Handle victory and reward settlement screens."""
         if raw_img is None:
@@ -514,6 +533,19 @@ class StoryPusher:
 
         h, w = raw_img.shape[:2]
         text_corpus = " ".join(state.raw_texts) if state else ""
+
+        # P3 遥测（主人 2026/12/19）：整局结算/探索结果自动存整帧证据 + 记录胜负，
+        # 下次跑完直接看图定位死因（本局 09:58 结算画面没留证据，只能靠日志猜）。
+        if any(w in text_corpus for w in ("探索結果", "探索结果", "信號消失", "信号消失",
+                                          "存檔資料收集完成", "存档资料收集完成")):
+            self._save_run_evidence("settlement", text_corpus, raw_img)
+            try:
+                from ..core.sample_logger import SAMPLE_LOGGER
+                is_defeat = any(w in text_corpus for w in (
+                    "信號消失", "信号消失", "戰鬥失敗", "战斗失败", "全滅", "全灭", "崩潰", "崩溃"))
+                SAMPLE_LOGGER.log("run_end", outcome="defeat" if is_defeat else "victory")
+            except Exception:  # noqa: BLE001
+                pass
 
         # 0. 优先检测右下角橙色【ENTER 獲得】按钮（肉鸽战后战利品/结算页最常见）
         crop_orange = raw_img[int(0.85 * h):int(0.96 * h), int(0.75 * w):int(0.98 * w)]
@@ -841,6 +873,22 @@ class StoryPusher:
             self.battle_mgr.advise_round(state, raw_img=raw_img, native_auto_active=(auto_status == 'ACTIVE'))
             time.sleep(1.0)
             return True
+
+        # 智能出牌（config main_story.battle_action == "smart"，主人 2026/12/19 调优）：
+        # LV130 局连续溃败复盘结论：原生 AUTO 牌序瞎打（罗斯薇瑟明滅劍/劍穗连携完全打不出来），
+        # 且普通战在 AUTO 关闭时脚本只会傻等。这里把普通战与首领战（boss_action=auto）
+        # 一律改为脚本按战术序列接管出牌（combat_planner.optimize_hand_order 的分层连携）。
+        if self.battle_action == "smart" and (not is_boss or self.boss_action == "auto"):
+            if auto_status == 'ACTIVE':
+                tries = getattr(self, "_smart_auto_off_tries", 0)
+                if tries < 2:
+                    self._smart_auto_off_tries = tries + 1
+                    logger.info("【战斗托管】智能出牌模式 -> 先关闭原生【自动战斗】(R键)，由脚本接管出牌...")
+                    self.ctx.input.tap_action("auto_battle", delay_after=0.8, label="【战斗】关闭AUTO(R键)")
+                    return True
+                logger.warning("【战斗托管】原生AUTO关闭未生效 -> 仍按智能出牌接管...")
+            self._smart_auto_off_tries = 0
+            return self.battle_mgr.play_round(state, raw_img=raw_img, allow_enhance=True, force_manual=True)
 
         # 普通战斗：如果原生 AUTO 已经开启，直接观战！
         if auto_status == 'ACTIVE' and not is_boss:

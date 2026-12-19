@@ -1710,6 +1710,20 @@ class NodeDecisionEngine:
         if self.check_and_click_close_x(raw_img):
             return True
 
+        # 0.4 TIP 教程浮层（「TIP 天上防護牆 推薦 Lv.60 ... 潛力材料 [ENTER] 下一步」）：
+        # 主人 2026/12/19：这是教学提示弹窗，不是局内事件！
+        # 09:58 卡死帧实锤：被误当事件框连点 3 个选项空转，最后靠卡死守卫 ESC 才退出。
+        # 直接按 ENTER【下一步】关闭，绝不当事件处理。
+        _tip_corpus = " ".join(state.raw_texts) if state is not None else ""
+        if ("TIP" in _tip_corpus.upper()) and any(
+            w in _tip_corpus for w in ("潛力材料", "潜力材料", "進一步的成長", "进一步的成长",
+                                       "推薦", "推荐", "戰鬥員", "战斗员")
+        ):
+            logger.info("【TIP教学浮层】检测到教程提示弹窗 (TIP/成长提示) -> 不当事件处理，直接关闭...")
+            if not self.ctx.input.tap_action("confirm", delay_after=1.2, label="【TIP浮层】下一步(ENTER)"):
+                self.ctx.input.click_rel(0.878, 0.912, delay_after=1.2, label="【TIP浮层】点击下一步")
+            return True
+
         # 0.5 特殊二选一 BOSS 抉择界面（「請選擇在記憶的盡頭遭遇的BOSS。」）
         # 左右两张立绘卡位于 rx≈0.360 / 0.640, ry≈0.450，正中央(0.50, 0.45)是空白缝隙！
         # 110级自动策略：避开机制杀BOSS「瓦爾特勞特」（需连续交替出牌叠保护罩），优先选「審判的使者」等直伤可破韧BOSS！
@@ -2289,8 +2303,25 @@ class NodeDecisionEngine:
                     self.ctx.input.click_rel(0.360, 0.175, delay_after=1.6, label="【营地】进入德朗商店")
             return True
 
-        # 3. Step 1: In main camp screen, trigger Free Rest [休息 (免費)] via hotkey 1
-        logger.info("【篝火区】按规则必须选择免费休息，优先按快捷键 1 触发【休息 (免費)】（官方：休息 [1]）...")
+        # 3. Step 1: 营地功能选择（主人 2026/12/19 调优）：
+        #    LV130 局满血(2384/2384)离开营地却结算「觸發精神異常/精神嚴重崩潰」——
+        #    压力管理优先于回血：优先【冥想】(降压力, 0.82/0.59)，否则免费休息回HP。
+        #    config camp.preferred_action: "auto"(默认,HP>=50%时冥想) | "meditation" | "rest"
+        camp_cfg = (self.config or {}).get("camp", {}) or {}
+        pref = str(camp_cfg.get("preferred_action", "auto")).strip().lower()
+        has_meditation = any(w in text_corpus for w in ("冥想",)) and not any(
+            w in text_corpus for w in ("無法使用", "无法使用"))
+        hp = getattr(state, "hp_ratio", None)
+        want_meditate = has_meditation and (
+            pref == "meditation" or (pref == "auto" and (hp is None or hp >= 0.5))
+        )
+        if want_meditate:
+            hp_str = f"{hp * 100:.0f}%" if hp is not None else "未知"
+            logger.info(f"【篝火区】优先【冥想】降低压力 (HP={hp_str}, 配置={pref}) -> 点击冥想 (0.82, 0.59)...")
+            if not self.ctx.input.click_rel(0.82, 0.59, delay_after=1.2, label="【营地】冥想(降压力)"):
+                self.ctx.input.click_area_rel(0.74, 0.52, 0.92, 0.65, delay_after=1.2, label="【营地】冥想")
+            return True
+        logger.info("【篝火区】选择免费休息，优先按快捷键 1 触发【休息 (免費)】（官方：休息 [1]）...")
         if not self.ctx.input.send_key(KEYS["1"], delay_after=1.2, label="【营地】免费休息(键1)"):
             self.ctx.input.click_area_rel(0.28, 0.68, 0.38, 0.78, delay_after=1.2, label="【营地】免费休息")
         return True

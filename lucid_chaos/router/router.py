@@ -400,6 +400,21 @@ class SceneRouter:
         # 按主人规则：进入【治療中心】自动用「消除記憶」解除深层创伤，避免角色带崩溃状态卡住下一把
         if any(w in text_corpus for w in ["觸發精神異常", "触发精神异常", "發精神常", "精神嚴重崩潰", "精神殿重崩溃", "損傷資料", "损傷餐料"]):
             logger.info("【精神异常结算】检测到战后「觸發精神異常」界面 -> 点击绿色【治療中心】(0.675, 0.875) 自动消除记忆治疗...")
+            # P3 遥测（主人 2026/12/19）：崩溃点自动存整帧证据，下次直接看图定位死因
+            try:
+                import time as _time
+                from pathlib import Path as _Path
+                _ev = _Path(__file__).resolve().parent.parent.parent / "runs" / "failures"
+                _ev.mkdir(parents=True, exist_ok=True)
+                _ts = _time.strftime("%Y%m%d-%H%M%S")
+                _img = self.ctx.capture.capture() if getattr(self, "ctx", None) else None
+                if _img is not None and getattr(_img, "size", 0):
+                    import cv2 as _cv2
+                    _cv2.imencode(".png", _img)[1].tofile(str(_ev / f"trauma_{_ts}.png"))
+                (_ev / f"trauma_{_ts}.txt").write_text(text_corpus[:4000], encoding="utf-8")
+                logger.info(f"【遥测】已保存崩溃证据 -> runs/failures/trauma_{_ts}.png/.txt")
+            except Exception:  # noqa: BLE001
+                pass
             try:
                 from ..core.sample_logger import SAMPLE_LOGGER
                 SAMPLE_LOGGER.log("run_end", outcome="trauma")
