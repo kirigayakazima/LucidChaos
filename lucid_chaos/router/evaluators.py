@@ -416,8 +416,15 @@ class SceneEvaluators:
         # Feature 1: Prompt text keywords ("請選擇欲獲得【靈光一閃】的戰鬥員")
         # OCR 变体（2026/12/19 14:21 实锤）：该界面低对比度时只读出底部提示
         #   '摆欲得' + '（光一閣】'（= 請選擇欲獲得【靈光一閃】的戰鬥員），必须容忍变体。
-        has_epiphany_word = any(k in text_corpus for k in ["靈光一閃", "灵光一闪", "靈光", "灵光", "一閃", "一闪", "【靈光一】", "靈光一", "光一閣", "光一阁", "【光一", "光一閣】", "光一"])
-        has_hero_word = any(k in text_corpus for k in ["戰鬥員", "战斗员", "欲獲得", "欲获得", "請選擇", "请选择", "的眞", "撑欲瘦得", "摆欲得", "摆欲", "欲得", "欲獲"])
+        # 2026/12/19 17:53 实机：选人提示被读成「撰摆欲得 【光一閣】的冒」「【雾光一閣】E 的闺冒」——
+        #   既可能是「欲得…光一閣」完整变体，也可能只剩「【光一閣】/雾光一閣 + 的冒/闺冒/戟闺」残字。
+        #   对残字帧同样要认出是选人界面（否则 UNKNOWN 静默卡死）。
+        _variant_tail = any(k in text_corpus for k in ["的冒", "的闺冒", "的閨冒", "的戟闺", "的戟問", "戟闺", "戟閨", "戟問", "戳闺", "戳閨", "戟闺冒", "戟罔", "的罔"])
+        _variant_dream = any(k in text_corpus for k in ["光一閣", "光一阁", "【光一", "【雾光", "【霧光", "雾光一", "霧光一", "靈光一", "灵光一", "靈光一閃", "灵光一闪"])
+        if _variant_tail and _variant_dream:
+            return 85.0, {"variant": "fragment_hero_select"}
+        has_epiphany_word = any(k in text_corpus for k in ["靈光一閃", "灵光一闪", "靈光", "灵光", "一閃", "一闪", "【靈光一】", "靈光一", "光一閣", "光一阁", "【光一", "光一閣】", "光一", "雾光一", "霧光一", "雾光", "霧光"])
+        has_hero_word = any(k in text_corpus for k in ["戰鬥員", "战斗员", "欲獲得", "欲获得", "請選擇", "请选择", "的眞", "撑欲瘦得", "摆欲得", "摆欲", "欲得", "欲獲", "的冒", "的闺冒", "的閨冒", "的闺", "的閨", "的戟闺", "的戟問", "戟闺", "戟問", "戳闺"])
         if has_epiphany_word and has_hero_word:
             score += 85.0
         elif has_epiphany_word and any(k in text_corpus for k in ["戰", "战", "獲", "获"]):
@@ -463,6 +470,16 @@ class SceneEvaluators:
         # Feature 1: Prompt words
         if "長按卡牌" in text_corpus or "长按卡牌" in text_corpus:
             score += 70.0
+        # 2026/12/19 17:53 实机实锤：「灵光一闪·选人」界面的提示被 OCR 读成
+        #   「撰摆欲得 【光一閣】的冒」（= 請選擇欲獲得【靈光一閃】的戰鬥員）。
+        # 旧版为容忍「撰摆您的命谨」加入了裸关键词「撰摆」→ 误命中「撰摆欲得」→ 给选牌 90 分，
+        # 压过 EPIPHANY_HERO 的 85 分且分差仅 5 → 被 margin 门控打回 UNKNOWN 卡死。
+        # 修正：① 裸「撰摆」不再作为命运判据；② 明显是"欲獲得…戰鬥員/的冒(的戰鬥員残字) + 光一閣"的选人文本直接让位。
+        _is_hero_select_text = any(k in text_corpus for k in ("的冒", "的閨冒", "的闺冒", "的戟闺", "的戟問", "戟闺", "戟閨", "戟問", "戳闺", "戰鬥員", "战斗员")) and any(
+            k in text_corpus for k in ("欲得", "欲獲", "欲获", "瘦得", "光一閣", "光一阁", "【光一", "靈光一", "灵光一")
+        )
+        if _is_hero_select_text:
+            return 0.0, {"veto": "epiphany_hero_select_text"}
         if any(k in text_corpus for k in [
             "欲觸發靈光一閃", "欲触发灵光一闪", "觸發靈光一閃", "触发灵光一闪",
             "欲發靈光", "欲发灵光", "欲觸發", "欲触发"
@@ -472,7 +489,7 @@ class SceneEvaluators:
             score += 90.0
         elif any(k in text_corpus for k in ["請選擇靈光一閃效果", "请选择灵光一闪效果", "選擇靈光一閃效果", "选择灵光一闪效果"]):
             score += 80.0
-        elif any(k in text_corpus for k in ["選擇您的命運", "选择您的命运", "您的命運", "您的命运", "選擇命運", "选择命运", "欲適用的命運", "欲适用的命运", "您的命", "命谨", "命謹", "撰摆您的命", "撰摆"]):
+        elif any(k in text_corpus for k in ["選擇您的命運", "选择您的命运", "您的命運", "您的命运", "選擇命運", "选择命运", "欲適用的命運", "欲适用的命运", "您的命", "命谨", "命謹", "撰摆您的命", "撰摆命运", "撰摆命運", "撰摆您的"]):
             score += 90.0
         elif any(k in text_corpus for k in ["命運卡牌", "命运卡牌", "命運效果", "命运效果"]) and any(k in text_corpus for k in ["ENTER", "F1", "AP1", "確認", "确认"]):
             score += 85.0
