@@ -833,6 +833,20 @@ class StoryPusher:
         text_corpus = " ".join(state.raw_texts)
         auto_status = self.battle_mgr.inspect_auto_battle_status(raw_img)
         is_locked = (auto_status == 'LOCKED')
+
+        # 0a. 剧情对白演出浮层护栏（主人 2026/12/19，LV110 局实锤）：
+        #     战斗中会插入剧情旁白演出（台词遮住手牌/EP，OCR 全读不到），
+        #     此时盲按 1~10 出牌与 E 全部无效，会无限空转 -> 按 SPACE 推进剧情。
+        #     有手牌/出牌界面证据时绝不误触发（真实战斗屏不会走这里）。
+        has_battle_ui = bool(re.search(r"\d{1,2}\s*/\s*\d{1,2}", text_corpus)) or any(
+            w in text_corpus for w in ("攻擊", "攻击", "技能", "強化", "强化", "片鱗", "片鳞",
+                                       "明滅", "明灭", "結束回合", "结束回合", "點數不足", "点数不足")
+        )
+        if not has_battle_ui and (state.screen == ScreenState.DIALOG or "SPACE" in text_corpus):
+            logger.info("【战斗护栏】画面是剧情对白演出（台词遮住手牌）-> 按 SPACE 推进剧情...")
+            self.ctx.input.tap_action("advance_dialogue", delay_after=0.6, label="【战斗】推进剧情(SPACE)")
+            return True
+
         boss_kws = (
             "BOSS", "首领", "首領", "領主", "首脑",
             "審判的使者", "审判的使者", "判的使者",

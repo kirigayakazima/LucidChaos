@@ -17,6 +17,10 @@
     "event_only": true,
     "_note": "target_codex: 1=01号法典, 2=02号法典, 3=03号法典"
   },
+  "galaxy_disaster": {
+    "target_level": 110,
+    "_note": "target_level>0=锁定指定难度(0=自动最高解锁)。2026/12/19 主人指定先打通110级"
+  },
   "daily": {
     "do_coffee": true,
     "do_policy": true,

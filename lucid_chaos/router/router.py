@@ -763,6 +763,31 @@ class SceneRouter:
         # 动作：
         #   立即按 ENTER 确认键（官方快捷键），辅以点击屏幕中央任意处，0.5秒干净关闭弹窗并推进！
         # -------------------------------------------------------------
+        # 剧情旁白护栏（主人 2026/12/19，LV110 局实锤二次）：
+        #   台词演出（SPACE 提示 + 长句旁白，无 ENTER/选项/出牌证据）会被误判成事件框/弹窗，
+        #   幻影选项空点循环直到卡死守卫停机 -> 直接按 SPACE 推进剧情。
+        #   真实事件框(ENTER)、灵光一闪触发屏、战斗出牌屏均带排除关键词，绝不误触发。
+        has_space_hint = any((getattr(t, "text", "") or "").strip().upper() == "SPACE" for t in (ocr_targets or []))
+        has_narration_line = any(
+            len((getattr(t, "text", "") or "").strip()) >= 12
+            and any(ch in (getattr(t, "text", "") or "") for ch in ("，", "。", "？", "！", "，", "。"))
+            for t in (ocr_targets or [])
+        )
+        has_option_or_enter = ("ENTER" in text_corpus.upper()) or any(
+            w in text_corpus for w in (
+                "選項", "选项", "抉擇", "抉择", "選擇", "选择", "3選", "3选", "請選擇", "请选择",
+                "關閉視窗", "关闭视窗", "點擊畫面", "点击画面",
+                "靈光一閃", "灵光一闪", "欲觸發", "欲触发",
+                "攻擊", "攻击", "技能", "強化", "强化", "結束回合", "结束回合", "點數", "点数", "手牌",
+            )
+        )
+        if has_space_hint and has_narration_line and not has_option_or_enter:
+            logger.info("【剧情旁白护栏】检测到台词演出（SPACE 提示且无 ENTER/选项证据）-> 按 SPACE 推进剧情...")
+            self._record(state, "safety:story_narration_advance")
+            if not self.ctx.input.tap_action("advance_dialogue", delay_after=0.6, label="【剧情】推进台词(SPACE)"):
+                self.ctx.input.send_key(0x20, delay_after=0.6, label="【剧情】推进台词(SPACE直发)")
+            return True
+
         has_close_window_text = any(
             any(w in (getattr(t, "text", "") or "") for w in ["關閉視窗", "关闭视窗", "可關閉", "可关闭", "點擊畫面", "点击画面", "點擎", "關朋"])
             and t.center_rel[1] >= 0.85
@@ -1548,6 +1573,47 @@ class SceneRouter:
                 # 若 LV 升高则继续下探，若 LV 未变（下方仍为锁🔒或已达最高档）则立刻点击【進入】开打最新最高等级！
                 m_lv = re.search(r"LV\.?\s*(\d+)", text_corpus, re.IGNORECASE)
                 cur_lv = int(m_lv.group(1)) if m_lv else -1
+                # 难度锁定（config galaxy_disaster.target_level，主人 2026/12/19：先打通 110 级）：
+                # 设定后不再自动下探最高难度，而是上下调整到指定难度再進入。
+                gd_cfg = (self.config.get("galaxy_disaster", {}) or {})
+                target_lv = int(gd_cfg.get("target_level", 0) or 0)
+                if target_lv > 0 and cur_lv > 0:
+                    if cur_lv != target_lv:
+                        # 难度导轨：下方=更高难度，上方=更低难度；每档间距 0.108
+                        glow_y0 = 0.620
+                        if raw_img is not None and raw_img.size > 0:
+                            ih, iw = raw_img.shape[:2]
+                            rail = raw_img[int(0.18 * ih):int(0.76 * ih), int(0.04 * iw):int(0.11 * iw)]
+                            if rail.size > 0:
+                                hsv_r = cv2.cvtColor(rail, cv2.COLOR_BGR2HSV)
+                                glow_mask = cv2.inRange(hsv_r, np.array([135, 35, 200]), np.array([179, 255, 255]))
+                                ys = np.where(glow_mask > 0)[0]
+                                if len(ys) >= 40:
+                                    glow_y0 = (float(np.median(ys)) + 0.18 * ih) / float(ih)
+                        direction = -1 if cur_lv > target_lv else 1
+                        click_y = min(0.745, max(0.18, glow_y0 + direction * 0.108))
+                        logger.info(
+                            f"【流程进度 -> 银河系灾害】难度锁定目标 LV.{target_lv}（当前 LV.{cur_lv}）-> "
+                            f"点击{'上' if direction < 0 else '下'}一档 (0.072, {click_y:.3f}) 调整..."
+                        )
+                        self.ctx.input.click_rel(0.072, click_y, delay_after=0.9,
+                                                 label=f"【银河系灾害】调难度至LV{target_lv}")
+                        return True
+                    logger.info(f"【流程进度 -> 银河系灾害】已锁定指定难度 LV.{target_lv}，点击右下角【進入】...")
+                    try:
+                        from ..core.sample_logger import SAMPLE_LOGGER
+                        preset_name = str((self.config.get("build_preferences", {}) or {}).get("preset", "rossweisse_flash"))
+                        SAMPLE_LOGGER.new_run(mode="galaxy_disaster", level=cur_lv, preset=preset_name)
+                        if getattr(self, "story_pusher", None) and getattr(self.story_pusher, "node_engine", None):
+                            self.story_pusher.node_engine.econ.reset()
+                    except Exception:  # noqa: BLE001
+                        pass
+                    enter_t2 = next((t for t in (ocr_targets or []) if getattr(t, "text", "").strip() in ("進入", "进入") and getattr(t, "center_rel", (0, 0))[0] > 0.70 and getattr(t, "center_rel", (0, 0))[1] > 0.75), None)
+                    if enter_t2 is not None:
+                        self.ctx.input.click_target(enter_t2, delay_after=1.6, label="【银河系灾害】難度進入(OCR)")
+                    else:
+                        self.ctx.input.click_area_rel(0.72, 0.83, 0.94, 0.91, delay_after=1.6, label="【银河系灾害】難度進入")
+                    return True
                 if getattr(self, "_gd_tier_probe_lv", None) != cur_lv:
                     self._gd_tier_probe_lv = cur_lv
                     glow_y = 0.620
