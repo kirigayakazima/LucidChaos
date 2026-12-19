@@ -181,7 +181,14 @@ class ChaosOrchestrator:
                 return
             if bright < 25:
                 return  # 本画面右上角没有倍速图标（大厅/选关/过渡）
-            if route_name in ("STAGE_MAP", "HOME_LOBBY", "UNKNOWN", "CODEX_SELECT", ""):
+            # 2026/12/19 15:16 实锤：选路地图右上角没有倍速图标，但画面本身明亮使 bright 检查误通过，
+            # 反复按 CTRL 触发 StuckGuard。改为白名单：只在这些局内画面才尝试激活 2X。
+            _SPEED_SCENES_2X = {
+                "BATTLE", "CUTSCENE_DIALOG", "EVENT_CHOICE", "CAMP_SHOP",
+                "EPIPHANY_CARDS", "EPIPHANY_HERO", "EQUIP_ASSIGN", "SETTLEMENT_LOOT",
+                "TREATMENT_CENTER", "DREAM_MODE", "GALAXY_DISASTER",
+            }
+            if route_name not in _SPEED_SCENES_2X:
                 return
             fails = getattr(self, "_speed_2x_fails", 0)
             if fails >= 6:
