@@ -2,11 +2,19 @@
 Pure-ONNX YOLO11n Vision Engine for LucidChaos (Zero Torch/Ultralytics Runtime Dependency).
 
 Provides two cached, thread-safe inference pipelines on 16:9 viewport crops:
-1. predict_scene(img_bgr) -> YoloScenePred (YOLO11n-cls 256x256 scene classification)
+1. predict_scene(img_bgr) -> YoloScenePred (YOLO11n-cls scene classification)
 2. detect_ui(img_bgr)     -> List[YoloBox]  (YOLO11n-det 640x640 UI element box detector)
+
+P0-1 内容指纹缓存（2026/12/19）：
+旧键 = id(img)+3 个采样点。每帧新截图都是新数组 → id 必变，缓存从未命中，
+而且三点采样还可能让"仅局部变化"的两帧撞键返回旧结果。现在缓存键 = 整帧像素的
+blake2b 指纹 + 形状 + (检测的)阈值；同内容的新数组直接复用**结果**（概率/框），
+不重复跑 onnxruntime。打分、文字锁定、路由、防抖、动作仍由调用方每帧照常执行。
+指纹只用于缓存（不改变识别语义），失败时退化为旧的保守键（只会少命中，不会错命中）。
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import sys
@@ -21,6 +29,9 @@ import cv2
 import numpy as np
 
 logger = logging.getLogger("YoloVision")
+
+#: 每类结果缓存保留的最近帧数（同画面 cls+det 可能各被多个调用点以不同阈值请求）
+_CACHE_SIZE = 8
 
 
 @dataclass
@@ -62,6 +73,38 @@ def _frame_key(img: np.ndarray) -> tuple:
         img[h // 2, w // 2].tobytes(),
         img[h // 4, (w * 3) // 4].tobytes(),
     )
+
+
+def _content_key(img: np.ndarray) -> tuple:
+    """整帧内容指纹：1280x720 BGR 实测约 3~4ms（单次推理 35~50ms 的 1/10）。
+
+    使用整幅像素（而不是三点采样）保证"内容相同才命中"：画面任何区域变化都会换键，
+    不会把上一帧的 YOLO 结果错用到新画面上；两个内容相同的新数组则命中同一结果。
+    """
+    try:
+        arr = img if img.flags.c_contiguous else np.ascontiguousarray(img)
+        digest = hashlib.blake2b(arr, digest_size=16).digest()
+        return ("fp", int(img.shape[0]), int(img.shape[1]), getattr(img.dtype, "str", "?"), digest)
+    except Exception:  # noqa: BLE001
+        return ("legacy",) + _frame_key(img)
+
+
+def _perf_yolo(kind: str, t0: float, hit: bool) -> None:
+    """耗时埋点：真实推理/结果命中都经这里；埋点失败绝不影响识别。"""
+    try:
+        from . import perf_tracker as _perf
+        _perf.record_yolo(kind, (time.perf_counter() - t0) * 1000.0, bool(hit))
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def _clone_boxes(boxes: List[YoloBox]) -> List[YoloBox]:
+    """返回独立的 YoloBox 副本：缓存命中与冷推理拿到的对象互不共享。
+
+    这样调用方即使原地修改返回框的属性（如把它当可变对象调整坐标），也不会污染缓存里
+    的结果或影响其它调用点；命中路径因此付出 µs 级复制，远小于一次 35~50ms 的推理。
+    """
+    return [YoloBox(x1=b.x1, y1=b.y1, x2=b.x2, y2=b.y2, cx=b.cx, cy=b.cy, cls_name=b.cls_name, conf=b.conf) for b in boxes]
 
 
 def _nms_xyxy(boxes: np.ndarray, scores: np.ndarray, iou_thres: float) -> List[int]:
@@ -171,13 +214,14 @@ class YoloVisionEngine:
         if not self.is_cls_ready:
             return None
 
-        key = _frame_key(img_bgr)
+        t0 = time.perf_counter()
+        key = _content_key(img_bgr)
         with self._lock:
             if key in self._cls_cache:
                 self._cls_cache.move_to_end(key)
+                _perf_yolo("cls", t0, True)
                 return self._cls_cache[key]
 
-        t0 = time.perf_counter()
         imgsz = int(self._cls_meta.get("imgsz", 256))
         mode = self._cls_meta.get("preprocess", "rect")
         h, w = img_bgr.shape[:2]
@@ -225,8 +269,9 @@ class YoloVisionEngine:
         )
         with self._lock:
             self._cls_cache[key] = pred
-            while len(self._cls_cache) > 3:
+            while len(self._cls_cache) > _CACHE_SIZE:
                 self._cls_cache.popitem(last=False)
+        _perf_yolo("cls", t0, False)
         return pred
 
     def detect_ui(
@@ -240,83 +285,89 @@ class YoloVisionEngine:
         if not self.is_det_ready:
             return []
 
-        key = (*_frame_key(img_bgr), round(float(conf_thres), 3), round(float(iou_thres), 3))
+        t0 = time.perf_counter()
+        key = (_content_key(img_bgr), round(float(conf_thres), 3), round(float(iou_thres), 3))
         with self._lock:
             if key in self._det_cache:
                 self._det_cache.move_to_end(key)
-                return list(self._det_cache[key])
+                _perf_yolo("det", t0, True)
+                return _clone_boxes(self._det_cache[key])
 
-        imgsz = int(self._det_meta.get("imgsz", 640))
-        h, w = img_bgr.shape[:2]
-        r = min(imgsz / max(1, h), imgsz / max(1, w))
-        nw, nh = int(round(w * r)), int(round(h * r))
-        resized = cv2.resize(img_bgr, (nw, nh), interpolation=cv2.INTER_LINEAR)
-        dw, dh = (imgsz - nw) / 2.0, (imgsz - nh) / 2.0
-        top, bottom = int(round(dh - 0.1)), int(round(dh + 0.1))
-        left, right = int(round(dw - 0.1)), int(round(dw + 0.1))
-        canvas = cv2.copyMakeBorder(resized, top, bottom, left, right, cv2.BORDER_CONSTANT, value=(114, 114, 114))
-        rgb = cv2.cvtColor(canvas, cv2.COLOR_BGR2RGB).astype(np.float32) / 255.0
-        inp = np.transpose(rgb, (2, 0, 1))[None, ...]
+        try:
+            imgsz = int(self._det_meta.get("imgsz", 640))
+            h, w = img_bgr.shape[:2]
+            r = min(imgsz / max(1, h), imgsz / max(1, w))
+            nw, nh = int(round(w * r)), int(round(h * r))
+            resized = cv2.resize(img_bgr, (nw, nh), interpolation=cv2.INTER_LINEAR)
+            dw, dh = (imgsz - nw) / 2.0, (imgsz - nh) / 2.0
+            top, bottom = int(round(dh - 0.1)), int(round(dh + 0.1))
+            left, right = int(round(dw - 0.1)), int(round(dw + 0.1))
+            canvas = cv2.copyMakeBorder(resized, top, bottom, left, right, cv2.BORDER_CONSTANT, value=(114, 114, 114))
+            rgb = cv2.cvtColor(canvas, cv2.COLOR_BGR2RGB).astype(np.float32) / 255.0
+            inp = np.transpose(rgb, (2, 0, 1))[None, ...]
 
-        out = self._det_sess.run(None, {self._det_in: inp})[0]
-        if out.ndim == 3:
-            out = out[0]
-        classes = self._det_meta["classes"]
-        nc = len(classes)
-        if out.shape[0] == 4 + nc and out.shape[1] != 4 + nc:
-            out = out.T  # -> [N, 4 + nc]
+            out = self._det_sess.run(None, {self._det_in: inp})[0]
+            if out.ndim == 3:
+                out = out[0]
+            classes = self._det_meta["classes"]
+            nc = len(classes)
+            if out.shape[0] == 4 + nc and out.shape[1] != 4 + nc:
+                out = out.T  # -> [N, 4 + nc]
 
-        cls_scores = out[:, 4:]
-        cls_ids = np.argmax(cls_scores, axis=1)
-        confs = cls_scores[np.arange(len(out)), cls_ids]
-        mask = confs >= conf_thres
-        if not np.any(mask):
+            cls_scores = out[:, 4:]
+            cls_ids = np.argmax(cls_scores, axis=1)
+            confs = cls_scores[np.arange(len(out)), cls_ids]
+            mask = confs >= conf_thres
+            if not np.any(mask):
+                with self._lock:
+                    self._det_cache[key] = []
+                    while len(self._det_cache) > _CACHE_SIZE:
+                        self._det_cache.popitem(last=False)
+                return []
+
+            filt = out[mask]
+            f_cls = cls_ids[mask]
+            f_conf = confs[mask]
+
+            cx, cy, bw, bh = filt[:, 0], filt[:, 1], filt[:, 2], filt[:, 3]
+            x1 = (cx - bw * 0.5 - left) / max(1e-6, r) / max(1, w)
+            y1 = (cy - bh * 0.5 - top) / max(1e-6, r) / max(1, h)
+            x2 = (cx + bw * 0.5 - left) / max(1e-6, r) / max(1, w)
+            y2 = (cy + bh * 0.5 - top) / max(1e-6, r) / max(1, h)
+            xyxy = np.stack([
+                np.clip(x1, 0.0, 1.0),
+                np.clip(y1, 0.0, 1.0),
+                np.clip(x2, 0.0, 1.0),
+                np.clip(y2, 0.0, 1.0),
+            ], axis=1)
+
+            results: List[YoloBox] = []
+            for cid in np.unique(f_cls):
+                idxs = np.where(f_cls == cid)[0]
+                kept = _nms_xyxy(xyxy[idxs], f_conf[idxs], iou_thres)
+                for k in kept:
+                    b = xyxy[idxs[k]]
+                    bx1, by1, bx2, by2 = float(b[0]), float(b[1]), float(b[2]), float(b[3])
+                    results.append(YoloBox(
+                        x1=bx1,
+                        y1=by1,
+                        x2=bx2,
+                        y2=by2,
+                        cx=(bx1 + bx2) * 0.5,
+                        cy=(by1 + by2) * 0.5,
+                        cls_name=classes[int(cid)],
+                        conf=float(f_conf[idxs[k]]),
+                    ))
+            results.sort(key=lambda b: b.conf, reverse=True)
+
             with self._lock:
-                self._det_cache[key] = []
-                while len(self._det_cache) > 3:
+                self._det_cache[key] = results
+                while len(self._det_cache) > _CACHE_SIZE:
                     self._det_cache.popitem(last=False)
-            return []
-
-        filt = out[mask]
-        f_cls = cls_ids[mask]
-        f_conf = confs[mask]
-
-        cx, cy, bw, bh = filt[:, 0], filt[:, 1], filt[:, 2], filt[:, 3]
-        x1 = (cx - bw * 0.5 - left) / max(1e-6, r) / max(1, w)
-        y1 = (cy - bh * 0.5 - top) / max(1e-6, r) / max(1, h)
-        x2 = (cx + bw * 0.5 - left) / max(1e-6, r) / max(1, w)
-        y2 = (cy + bh * 0.5 - top) / max(1e-6, r) / max(1, h)
-        xyxy = np.stack([
-            np.clip(x1, 0.0, 1.0),
-            np.clip(y1, 0.0, 1.0),
-            np.clip(x2, 0.0, 1.0),
-            np.clip(y2, 0.0, 1.0),
-        ], axis=1)
-
-        results: List[YoloBox] = []
-        for cid in np.unique(f_cls):
-            idxs = np.where(f_cls == cid)[0]
-            kept = _nms_xyxy(xyxy[idxs], f_conf[idxs], iou_thres)
-            for k in kept:
-                b = xyxy[idxs[k]]
-                bx1, by1, bx2, by2 = float(b[0]), float(b[1]), float(b[2]), float(b[3])
-                results.append(YoloBox(
-                    x1=bx1,
-                    y1=by1,
-                    x2=bx2,
-                    y2=by2,
-                    cx=(bx1 + bx2) * 0.5,
-                    cy=(by1 + by2) * 0.5,
-                    cls_name=classes[int(cid)],
-                    conf=float(f_conf[idxs[k]]),
-                ))
-        results.sort(key=lambda b: b.conf, reverse=True)
-
-        with self._lock:
-            self._det_cache[key] = results
-            while len(self._det_cache) > 3:
-                self._det_cache.popitem(last=False)
-        return list(results)
+            return _clone_boxes(results)
+        finally:
+            # 真实推理（含无框/异常路径）记 miss；异常照常向上抛，不改变调用方行为
+            _perf_yolo("det", t0, False)
 
 
 YOLO_VISION = YoloVisionEngine()

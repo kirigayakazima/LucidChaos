@@ -2019,15 +2019,15 @@ class NodeDecisionEngine:
         auto_buy = bool(path_cfg.get("shop_auto_buy", True))
         auto_del = bool(path_cfg.get("shop_auto_delete_card", True))
 
-        # 读取当前金币（顶部右侧 rx 0.63~0.76, ry 0.02~0.12，兼容 16:9 裁剪后位置）
+        # 读取当前金币：统一走 core.hud_state 的金币解析（支持 `22046K` / `2,101` / `85g` 等格式）
+        # 优先级：① 本帧 HUD 观测已写入 state.gold；② core.hud_state 槽位解析（右上金币槽 + 旧商店槽）。
+        from ..core.hud_state import extract_gold_from_targets
         cur_gold: Optional[int] = None
-        for t in targets:
-            rx, ry = getattr(t, "center_rel", (0.0, 0.0))
-            if 0.63 <= rx <= 0.76 and 0.02 <= ry <= 0.12:
-                digits = re.sub(r"[^0-9]", "", getattr(t, "text", "") or "")
-                if digits:
-                    cur_gold = int(digits)
-                    break
+        hud_gold = getattr(state, "gold", None) if state is not None else None
+        if isinstance(hud_gold, (int, float)) and not isinstance(hud_gold, bool) and hud_gold >= 0:
+            cur_gold = int(hud_gold)
+        if cur_gold is None:
+            cur_gold = extract_gold_from_targets(targets, allow_hud_plain=True)
         if cur_gold is not None:
             LIVE_RUN_STATE.sync_vitals(gold=cur_gold)
 
@@ -2228,7 +2228,7 @@ class NodeDecisionEngine:
                 rl_note = ""
                 try:
                     from ..rl.macro_advisor import RL_MACRO_ADVISOR
-                    from ..data_ops.sample_logger import SAMPLE_LOGGER
+                    from ..core.sample_logger import SAMPLE_LOGGER
                     adv = RL_MACRO_ADVISOR.advise_camp_action(
                         hp_ratio=getattr(state, "hp_ratio", None),
                         has_epiphany_bubble=True,
@@ -2236,12 +2236,14 @@ class NodeDecisionEngine:
                     )
                     if adv is not None:
                         rl_note = f" | {adv[2]}"
-                        SAMPLE_LOGGER.log_event("rl_camp_decision", {
-                            "action": "epiphany",
-                            "rl_rec": adv[0],
-                            "rl_prob": adv[1],
-                            "has_bubble": True,
-                        })
+                        # core.sample_logger.SampleLogger 只有 log(event, **fields)，没有 log_event(dict)
+                        SAMPLE_LOGGER.log(
+                            "rl_camp_decision",
+                            action="epiphany",
+                            rl_rec=adv[0],
+                            rl_prob=adv[1],
+                            has_bubble=True,
+                        )
                 except Exception:
                     pass
                 logger.info(
@@ -2307,21 +2309,64 @@ class NodeDecisionEngine:
         # 3. Step 1: 营地功能选择（主人 2026/12/19 调优）：
         #    LV130 局满血(2384/2384)离开营地却结算「觸發精神異常/精神嚴重崩潰」——
         #    压力管理优先于回血：优先【冥想】(降压力, 0.82/0.59)，否则免费休息回HP。
-        #    config camp.preferred_action: "auto"(默认,HP>=50%时冥想) | "meditation" | "rest"
+        #    config camp.preferred_action: "auto"(默认) | "meditation" | "rest"
+        #    2026/12/19 状态观测修正（血线未知时不再默认健康去冥想）：
+        #      - 冥想：降压力但**不回 HP**（说明里的 0.82/0.59 是点击坐标，不是回血量）；
+        #        只有明确读到 HP>=50%（OCR/像素观测）才在 auto 下选冥想。
+        #      - HP 未知（None/无读数）或偏低（<50%）：保守选【休息(免費)】回 HP；
+        #        只有配置显式 preferred_action="meditation" 才在未知时冥想，且记录警告。
         camp_cfg = (self.config or {}).get("camp", {}) or {}
         pref = str(camp_cfg.get("preferred_action", "auto")).strip().lower()
-        has_meditation = any(w in text_corpus for w in ("冥想",)) and not any(
-            w in text_corpus for w in ("無法使用", "无法使用"))
+        # 冥想可用 = 读到「冥想」且该按钮附近没有「無法使用/无法使用」（实测不可用时 OCR 为 `冥想 無法使用`）
+        has_meditation = False
+        if any(w in text_corpus for w in ("冥想",)):
+            med_targets = [
+                t for t in self._ocr_targets(raw_img, state)
+                if "冥想" in (getattr(t, "text", "") or "")
+            ]
+            if med_targets:
+                has_meditation = not any(
+                    any(w in (getattr(t, "text", "") or "") for w in ("無法使用", "无法使用"))
+                    or any(
+                        abs(getattr(o, "center_rel", (9, 9))[0] - getattr(t, "center_rel", (0, 0))[0]) <= 0.12
+                        and 0.0 < (getattr(o, "center_rel", (9, 9))[1] - getattr(t, "center_rel", (0, 0))[1]) <= 0.10
+                        and any(w in (getattr(o, "text", "") or "") for w in ("無法使用", "无法使用"))
+                        for o in self._ocr_targets(raw_img, state)
+                    )
+                    for t in med_targets
+                )
+            else:
+                # 无坐标文本（纯 corpus）时退回旧判据：出现「冥想」且全局没有「無法使用」
+                has_meditation = not any(w in text_corpus for w in ("無法使用", "无法使用"))
+
         hp = getattr(state, "hp_ratio", None)
-        want_meditate = has_meditation and (
-            pref == "meditation" or (pref == "auto" and (hp is None or hp >= 0.5))
-        )
+        hp_known = isinstance(hp, (int, float)) and not isinstance(hp, bool)
+        hp_str = f"{hp * 100:.0f}%" if hp_known else "未知"
+
+        want_meditate = False
+        if has_meditation:
+            if pref == "meditation":
+                # 显式强制冥想：尊重配置；但 HP 未知时打警告（冥想不回血）
+                want_meditate = True
+                if not hp_known:
+                    logger.warning(
+                        "【篝火区】配置强制冥想，但本帧 HP 未知（OCR/像素均未读到可信血条）-> 按配置执行，请注意低血风险"
+                    )
+            elif pref == "auto" and hp_known:
+                # 只有**确证** HP>=50% 才优先冥想降压；未知一律不冥想
+                want_meditate = hp >= 0.5
+        elif hp_known and hp < 0.5:
+            logger.warning(f"【篝火区】HP 偏低 ({hp_str}) 且未读到可用的冥想选项 -> 选择免费休息回血")
+
         if want_meditate:
-            hp_str = f"{hp * 100:.0f}%" if hp is not None else "未知"
             logger.info(f"【篝火区】优先【冥想】降低压力 (HP={hp_str}, 配置={pref}) -> 点击冥想 (0.82, 0.59)...")
             if not self.ctx.input.click_rel(0.82, 0.59, delay_after=1.2, label="【营地】冥想(降压力)"):
                 self.ctx.input.click_area_rel(0.74, 0.52, 0.92, 0.65, delay_after=1.2, label="【营地】冥想")
             return True
+        if pref == "meditation" and not has_meditation:
+            logger.warning("【篝火区】配置要求冥想，但本帧未读到可用的冥想选项 -> 保守回退免费休息")
+        elif pref == "auto" and has_meditation and not hp_known:
+            logger.info("【篝火区】读到冥想选项但 HP 未知 -> 保守选择【休息 (免費)】回 HP（冥想不回血）")
         logger.info("【篝火区】选择免费休息，优先按快捷键 1 触发【休息 (免費)】（官方：休息 [1]）...")
         if not self.ctx.input.send_key(KEYS["1"], delay_after=1.2, label="【营地】免费休息(键1)"):
             self.ctx.input.click_area_rel(0.28, 0.68, 0.38, 0.78, delay_after=1.2, label="【营地】免费休息")

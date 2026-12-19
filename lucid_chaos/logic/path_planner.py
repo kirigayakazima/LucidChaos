@@ -84,28 +84,35 @@ class PathPlanner:
             }
 
     @staticmethod
-    def _estimate_hp_ratio(img_bgr: Optional[np.ndarray]) -> Optional[float]:
-        """Estimate squad green HP bar fill ratio from top-left HUD bar."""
-        if img_bgr is None or img_bgr.size == 0:
-            return None
-        h, w = img_bgr.shape[:2]
-        bar = img_bgr[int(0.025 * h):int(0.062 * h), int(0.015 * w):int(0.400 * w)]
-        if bar.size == 0:
-            return None
-        hsv = cv2.cvtColor(bar, cv2.COLOR_BGR2HSV)
-        green = (hsv[:, :, 0] >= 45) & (hsv[:, :, 0] <= 95) & (hsv[:, :, 1] >= 60) & (hsv[:, :, 2] >= 100)
-        col_has_green = green.any(axis=0)
-        if not col_has_green.any():
-            return None
-        rightmost = int(np.where(col_has_green)[0][-1]) + 1
-        return max(0.0, min(1.0, float(rightmost) / float(bar.shape[1])))
+    def _estimate_hp_ratio(img_bgr: Optional[np.ndarray], game_state: Any = None) -> Optional[float]:
+        """Estimate squad green HP bar fill ratio from top-left HUD bar.
 
-    def _resolve_node_scores(self, img_bgr: Optional[np.ndarray]) -> Tuple[Dict[str, float], bool]:
-        """Return (node_scores, allow_elite) dynamically adjusted for adaptive mode."""
+        - 优先使用本帧已提取到 game_state.hp_ratio 上的读数（OCR 读数或像素读数）；
+        - 否则统一走 `core.hud_state.extract_hp_pixels`（与每帧 HUD 观测同一套逻辑，不再两套实现）；
+        - 读不到可信血条返回 None（不默认健康）。
+        game_state 为可选新参数（默认 None），旧调用 `_estimate_hp_ratio(img)` 保持兼容。
+        """
+        from ..core.hud_state import extract_hp_pixels
+        hp = getattr(game_state, "hp_ratio", None) if game_state is not None else None
+        if isinstance(hp, (int, float)) and not isinstance(hp, bool) and 0.0 <= float(hp) <= 1.05:
+            return max(0.0, min(1.0, float(hp)))
+        return extract_hp_pixels(img_bgr)
+
+    def _resolve_node_scores(
+        self,
+        img_bgr: Optional[np.ndarray],
+        game_state: Any = None,
+    ) -> Tuple[Dict[str, float], bool]:
+        """Return (node_scores, allow_elite) dynamically adjusted for adaptive mode.
+
+        game_state 可选：提供时优先采用其 hp_ratio（本帧 OCR/像素观测结果），否则按图像估算。
+        """
         if self.event_only or self.preference != "adaptive":
             return self.node_scores, (self.preference == "elite_farm")
 
-        hp = self._estimate_hp_ratio(img_bgr)
+        # 本帧观测到的 game_state（orchestrator 每帧挂在规划器上）优先于现场像素估算
+        st = game_state if game_state is not None else getattr(self, "_last_hud_state", None)
+        hp = self._estimate_hp_ratio(img_bgr, st)
         if hp is not None and hp < 0.50:
             logger.info(f"【智能自适应选路】当前血线偏低 (HP≈{hp*100:.0f}% < 50%) -> 切换【营地休整自保】权重，避开精英怪")
             return {
@@ -497,8 +504,14 @@ class PathPlanner:
             try:
                 from ..rl.macro_advisor import RL_MACRO_ADVISOR
                 from ..core.sample_logger import SAMPLE_LOGGER
-                hp_est = self._estimate_hp_ratio(img_bgr)
-                rl_map = RL_MACRO_ADVISOR.advise_map_lane(real_lane_nodes, hp_ratio=hp_est)
+                hp_est = self._estimate_hp_ratio(img_bgr, getattr(self, "_last_hud_state", None))
+                # 血线未知时不喂给 PPO 一个虚构/残留的 hp（LIVE_RUN_STATE 默认 1.0 或上一帧旧值），
+                # 否则等于把"未知"当"健康"来做选路；此时退回规则评分（仍优先营地/事件）。
+                rl_map = (
+                    RL_MACRO_ADVISOR.advise_map_lane(real_lane_nodes, hp_ratio=hp_est)
+                    if hp_est is not None
+                    else None
+                )
                 if rl_map is not None:
                     best_rl_row, lane_probs, rl_val, rl_reason = rl_map
                     for b in results:
@@ -642,12 +655,13 @@ class PathPlanner:
                 dag = self._full_map_dag
                 cur_node = self._full_map_cursor_node
                 if dag is not None and cur_node is not None and dag.edges.get(cur_node):
-                    active_scores, allow_elite = self._resolve_node_scores(img_bgr)
+                    hud_st = getattr(self, "_last_hud_state", None)
+                    active_scores, allow_elite = self._resolve_node_scores(img_bgr, hud_st)
                     dag.current_pos = cur_node
                     solve_optimal_route(
                         dag,
                         node_scores=active_scores,
-                        hp_ratio=self._estimate_hp_ratio(img_bgr),
+                        hp_ratio=self._estimate_hp_ratio(img_bgr, hud_st),
                         gold=LIVE_RUN_STATE.gold,
                         cards_removed=LIVE_RUN_STATE.cards_removed,
                         allow_elite=allow_elite,

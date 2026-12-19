@@ -26,8 +26,36 @@ from ..logic.watchdog import Watchdog
 from ..logic.story_pusher import StoryPusher
 from ..router.scene_types import SceneType, should_activate_speed, text_locked_scene
 from ..rl.run_state import LIVE_RUN_STATE
+# P0-3 性能埋点（只读计时/汇总，全部异常安全；不改变任何判定与动作）
+from ..core import perf_tracker as _perf
 
 logger = logging.getLogger("Orchestrator")
+
+class _CaptureTimed:
+    """透明代理 ctx.capture：每次 capture() 的耗时记到 perf_tracker 的 capture 维度。
+
+    __getattr__ 透传 ScreenCapture 的其它属性/方法，调用方（orchestrator/handlers/测试桩）无感。
+    埋点自身任何异常都不影响截图结果。
+    """
+    __slots__ = ("_inner",)
+
+    def __init__(self, inner):
+        self._inner = inner
+
+    def capture(self):
+        t0 = time.perf_counter()
+        try:
+            return self._inner.capture()
+        finally:
+            try:
+                if _perf.TRACKER.enabled:
+                    _perf.record("capture", (time.perf_counter() - t0) * 1000.0)
+            except Exception:  # noqa: BLE001
+                pass
+
+    def __getattr__(self, name):
+        return getattr(self._inner, name)
+
 
 class ChaosOrchestrator:
     def __init__(self, config: Dict[str, Any]):
@@ -65,6 +93,13 @@ class ChaosOrchestrator:
 
         self._last_log_time = 0.0
         self._last_logged_screen = ""
+        # P0-3：capture 计时代理（仅当 ctx.capture 是真实 ScreenCapture 实例时启用，测试桩保持原样）
+        try:
+            from ..core.capture import ScreenCapture as _ScreenCapture
+            if isinstance(self.ctx.capture, _ScreenCapture):
+                self.ctx.capture = _CaptureTimed(self.ctx.capture)
+        except Exception:  # noqa: BLE001
+            pass
         self.daily_runner = None
         self.vt_runner = None
         self.hs_runner = None
@@ -240,6 +275,23 @@ class ChaosOrchestrator:
 
     def step(self):
         """Single loop step with watchdog protection."""
+        # P0-3：整步墙钟埋点（含所有 return 分支；失败零影响）
+        _pt = None
+        try:
+            _pt = _perf.begin_frame() if _perf.TRACKER.enabled else None
+        except Exception:  # noqa: BLE001
+            _pt = None
+        try:
+            self._step_body()
+        finally:
+            try:
+                if _pt is not None:
+                    _perf.end_frame(_pt)
+            except Exception:  # noqa: BLE001
+                pass
+
+    def _step_body(self):
+        """原 step 主体（逻辑逐行未改，仅由 step 包一层计时）。"""
         if not self.ctx.running:
             return
 
@@ -261,6 +313,8 @@ class ChaosOrchestrator:
         frame = FrameContext.from_image(img, ocr=self.ctx.vision)
         game_state = self.ctx.observer.observe_frame(frame)
         game_state.frame = frame
+        # ---- 每帧 HUD 观测（P0）：HP/金币写入 game_state；读不到就写 None，绝不默认健康 ----
+        self._apply_hud_state(img, game_state, frame)
         self.ctx.last_game_state = game_state
 
         # Periodic logging
@@ -390,6 +444,64 @@ class ChaosOrchestrator:
 
         # 全局卡死守卫：发现"原地打转"就逐级自救，实在不行**安全停止**（主人不用再 Ctrl+C）
         self._run_stuck_guard(img, game_state)
+
+    def _apply_hud_state(self, img, game_state, frame=None) -> None:
+        """每帧提取 HUD 数值并写入 game_state（及 LIVE_RUN_STATE 的已知字段）。
+
+        - 失败/读不到一律写 None，覆盖上一帧残留，防止旧值被当作本帧证据。
+        - LIVE_RUN_STATE 同步只在有真实读数时进行（sync_vitals 会忽略 None；
+          hp 只接受 (0,1.05] 的分数，这里直接写 hp_ratio 0..1 合法；gold 接受 >=0 整数）。
+          未知时不写，避免用旧值/默认值污染单一事实源。
+        """
+        try:
+            from ..core.hud_state import extract_hud_state
+            targets = getattr(frame, "targets", None) or getattr(game_state, "targets", None)
+            texts = getattr(game_state, "raw_texts", None)
+            hud = extract_hud_state(img, ocr_targets=targets, text_corpus=" ".join(texts) if texts else None)
+        except Exception as e:  # noqa: BLE001
+            logger.debug(f"【HUD观测】提取失败（忽略，本帧全部置 None）: {e}")
+            hud = None
+        if hud is None:
+            game_state.hp_ratio = None
+            game_state.hp_current = None
+            game_state.hp_max = None
+            game_state.gold = None
+            game_state.stress_values = []
+            game_state.hud_source = "none"
+            self._link_hud_to_planners(game_state)
+            return
+        game_state.hp_ratio = hud.get("hp_ratio")
+        game_state.hp_current = hud.get("hp_current")
+        game_state.hp_max = hud.get("hp_max")
+        game_state.gold = hud.get("gold")
+        game_state.stress_values = list(hud.get("stress_values") or [])
+        game_state.hud_source = hud.get("source", "none")
+        self._link_hud_to_planners(game_state)
+        try:
+            LIVE_RUN_STATE.sync_vitals(gold=game_state.gold, hp=game_state.hp_ratio)
+        except Exception as e:  # noqa: BLE001
+            logger.debug(f"【HUD观测】同步 LIVE_RUN_STATE 失败（忽略）: {e}")
+        if game_state.hp_ratio is not None or game_state.gold is not None or game_state.hp_current is not None:
+            logger.debug(
+                f"【HUD观测】HP={game_state.hp_current}/{game_state.hp_max} "
+                f"ratio={game_state.hp_ratio if game_state.hp_ratio is None else round(game_state.hp_ratio, 3)} "
+                f"来源={game_state.hud_source} 金币={game_state.gold}"
+            )
+
+    def _link_hud_to_planners(self, game_state) -> None:
+        """把本帧观测到的 game_state 挂到所有 PathPlanner 实例上，供选路优先采用 hp_ratio。"""
+        planners = [getattr(self, "path_planner", None)]
+        pusher = getattr(self, "story_pusher", None)
+        if pusher is not None:
+            planners.append(getattr(pusher, "path_planner", None))
+            router = getattr(pusher, "router", None)
+            planners.append(getattr(router, "path_planner", None))
+        for pl in planners:
+            if pl is not None:
+                try:
+                    pl._last_hud_state = game_state
+                except Exception:  # noqa: BLE001
+                    pass
 
     # -------------------------------------------------------------
     # 局数与单次/循环模式控制

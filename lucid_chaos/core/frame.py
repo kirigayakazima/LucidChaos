@@ -15,6 +15,7 @@
 
 from __future__ import annotations
 
+import time
 from typing import Dict, List, Optional, Sequence, Tuple
 
 import numpy as np
@@ -55,7 +56,24 @@ class FrameContext:
     def observe(self, vision) -> "FrameContext":
         """跑一次 OCR（一帧只跑一次）。有现成 targets 时不重复跑。"""
         if not self.ocr_done:
+            # P0-3 埋点：只量这一次整屏 OCR 的耗时。是否命中引擎的内容缓存由
+            # vision.ocr_hits 增量判断（不改 vision_service.py，只旁路观测）。
+            try:
+                from . import perf_tracker as _perf
+                _perf_on = _perf.TRACKER.enabled
+            except Exception:  # noqa: BLE001
+                _perf = None
+                _perf_on = False
+            hits_before = getattr(vision, "ocr_hits", 0) if _perf_on else 0
+            t0 = time.perf_counter() if _perf_on else 0.0
             self.targets = vision.locate_all_texts(self.img, min_score=0.5)
+            if _perf_on:
+                try:
+                    ms = (time.perf_counter() - t0) * 1000.0
+                    hits_after = getattr(vision, "ocr_hits", 0)
+                    _perf.record("ocr", ms, hit=(hits_after > hits_before))
+                except Exception:  # noqa: BLE001
+                    pass
             self.ocr_done = True
             self._elements = None
         return self

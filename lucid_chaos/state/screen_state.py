@@ -42,6 +42,13 @@ class GameState:
     # 本帧最终决策说明：`route:局内互动事件` / `safety:bottom_center_button` / `handler:...`
     decision: str = ""
     timestamp: float = field(default_factory=time.time)
+    # ---- 每帧 HUD 观测（core.hud_state.extract_hud_state 写入；未知一律 None，绝不默认健康）----
+    hp_ratio: Optional[float] = None     # 队伍血条 0.0~1.0（OCR 读数优先，其次像素法；读不到=None）
+    hp_current: Optional[int] = None     # OCR 读到的当前 HP（形如 1380/1380）
+    hp_max: Optional[int] = None         # OCR 读到的最大 HP
+    stress_values: List[Any] = field(default_factory=list)  # 精神压力读数（暂未可靠提取，默认空）
+    gold: Optional[int] = None           # 金币（22046K -> 22046000；与 node_engine 金币解析共用同一函数）
+    hud_source: str = "none"             # hp_ratio 来源: "ocr" | "pixels" | "none"
 
     def has_element(self, name: str) -> bool:
         return name in self.elements

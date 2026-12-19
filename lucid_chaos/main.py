@@ -16,6 +16,11 @@ import ctypes
 from pathlib import Path
 from lucid_chaos.core.log_rotator import RunCappedFileHandler
 from lucid_chaos.fsm.orchestrator import ChaosOrchestrator
+from lucid_chaos.core import perf_tracker
+
+# P0-2：主循环纯轮询空睡（原 0.1s → 25ms）。只缩这一处"每步之后无条件的空等"，
+# 不碰 InputController.delay_scale / 动作 delay_after 下限 / AUTO、CTRL 等按键节奏。
+LOOP_IDLE_SLEEP_S = 0.025
 
 def ensure_admin():
     """Self-elevate to Administrator so Win32 PostMessage is not blocked by UIPI.
@@ -105,13 +110,23 @@ def main():
     try:
         while orchestrator.ctx.running:
             orchestrator.step()
-            time.sleep(0.1)
+            if not orchestrator.ctx.running:
+                break
+            _t_sleep = time.perf_counter()
+            time.sleep(LOOP_IDLE_SLEEP_S)
+            perf_tracker.record("sleep", (time.perf_counter() - _t_sleep) * 1000.0)
     except KeyboardInterrupt:
         logger.info("用户手动中止挂机脚本，正在退出...")
     except Exception as e:
         logger.exception(f"运行时异常: {e}")
     finally:
         orchestrator.stop()
+        # 停机前补打一行窗口汇总（失败忽略）
+        try:
+            perf_tracker.flush()
+            perf_tracker.close()
+        except Exception:  # noqa: BLE001
+            pass
         logger.info("脚本已安全停止。")
 
 if __name__ == "__main__":
