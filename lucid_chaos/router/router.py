@@ -315,6 +315,14 @@ class SceneRouter:
                 "關卡資訊", "关卡资讯", "關卡餐讯", "關卡餐訊", "关卡餐讯", "帶回船艦", "带回船舰", "带回船", "End"
             ])
         )
+        # 2026/12/19 14:28 实锤：信息面板低对比度时整屏 OCR 几乎读不到字，上面的组合条件失效，
+        # 未知巡航在右下角盲点直接命中 End(0.83,0.949) 提前结束整局。
+        # 放宽：只要「End + 撤退」成对出现（信息面板右下角独有按钮对），或「撤退 + 卡厄思/存檔/带回船」即判定。
+        if not is_stage_or_chaos_info:
+            is_stage_or_chaos_info = (
+                ("End" in text_corpus and "撤退" in text_corpus)
+                or ("撤退" in text_corpus and any(w in text_corpus for w in ("卡厄思", "存檔", "存档", "带回船", "帶回船")))
+            )
         if is_retreat_confirm or is_stage_or_chaos_info:
             logger.warning("【安全拦截】检测到误触打开的「關卡/卡厄思資訊」或「確定要撤退嗎？」浮层 -> 绝不撤退，按 ESC 取消返回...")
             self._record(state, "safety:chaos_info_close")
@@ -1789,5 +1797,19 @@ class SceneRouter:
 
         logger.info("【未知巡航】画面连续 3 帧未知，点击右下角安全区推进...")
         self._unknown_streak = 0
+        # 2026/12/19 14:28 实锤：右下角 (0.85,0.85) 盲点会命中信息面板的 End(0.83,0.949)/撤退，
+        # 提前结束整局。盲点前先对右下角做定向 OCR，发现 End/撤退/返回 就改按 ESC 关面板（绝不点 End）。
+        try:
+            _br = raw_img[int(0.80 * raw_img.shape[0]):, int(0.60 * raw_img.shape[1]):]
+            if _br.size > 0:
+                _brz = cv2.resize(_br, None, fx=1.6, fy=1.6, interpolation=cv2.INTER_CUBIC)
+                _brtxt = " ".join((getattr(t, "text", "") or "") for t in (self.ctx.vision.locate_all_texts(_brz, min_score=0.3) or []))
+                if ("End" in _brtxt and "撤退" in _brtxt) or ("撤退" in _brtxt and any(w in _brtxt for w in ("卡厄思", "存檔", "存档", "带回船"))):
+                    logger.warning("【未知巡航护栏】右下角定向 OCR 发现信息面板 End/撤退 -> 改按 ESC 关闭面板，绝不盲点 End...")
+                    self._record(state, "safety:unknown_info_panel_esc")
+                    self.ctx.input.tap_action("cancel", delay_after=1.0, label="【未知巡航】ESC关信息面板")
+                    return True
+        except Exception:  # noqa: BLE001
+            pass
         self.ctx.input.click_rel(0.85, 0.85, delay_after=0.8)
         return True
