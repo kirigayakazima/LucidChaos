@@ -859,6 +859,13 @@ class StoryPusher:
             self.ctx.input.tap_card(1, times=1, delay_after=0.45, label="【卡牌复制】选1号位(键1)")
             self.ctx.input.tap_action("confirm", delay_after=1.2, label="【卡牌复制】ENTER确认")
             return True
+        # 2026/12/19 20:14 实机：选人确认后弹出「卡牌復製完成」双卡展示弹窗（顶部居中标题+两张卡面
+        #   技能/生成3張劍穗/持續1回合/已復製）→ eval_battle 100 分 → 智能出牌盲按 10 轮。
+        #   实测 ENTER 一次即关闭回到战后结算奖励界面。
+        if self.battle_mgr.is_copy_complete_popup(raw_img, state):
+            logger.info("【卡牌複製完成】战斗中检测到双卡面展示弹窗 -> 按 ENTER 关闭推进（绝不出牌）...")
+            self.ctx.input.tap_action("confirm", delay_after=1.1, label="【卡牌複製完成】ENTER关闭")
+            return True
 
         # 0a. 剧情对白演出浮层护栏（主人 2026/12/19，LV110 局实锤）：
         #     战斗中会插入剧情旁白演出（台词遮住手牌/EP，OCR 全读不到），

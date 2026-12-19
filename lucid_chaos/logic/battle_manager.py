@@ -534,6 +534,21 @@ class BattleManager:
         except Exception:  # noqa: BLE001
             return False
 
+    @staticmethod
+    def is_copy_complete_popup(raw_img: Optional[np.ndarray] = None, state: Optional[GameState] = None) -> bool:
+        """「卡牌複製完成」双卡面展示弹窗——2026/12/19 20:14 实机卡死 10 轮。
+
+        顶部居中「卡牌復製完成」+ 两张卡面文字（技能/生成3張劍穗/持續1回合/已復製）让 eval_battle
+        误打 100 分 → 盲按 1~10/E。实测 ENTER 一次即关闭。
+        """
+        if state is None:
+            return False
+        try:
+            from ..router.evaluators import is_copy_complete_popup as _is_copy_done
+            return bool(_is_copy_done(" ".join(getattr(state, "raw_texts", None) or []), getattr(state, "targets", None) or []))
+        except Exception:  # noqa: BLE001
+            return False
+
     def inspect_auto_battle_status(self, raw_img: np.ndarray) -> str:
         """
         判断右上角【自动战斗(AUTO)】按钮的状态（区域 rx 0.855~0.905, ry 0.025~0.085）。
@@ -963,6 +978,11 @@ class BattleManager:
             logger.info("【卡牌复制 -> 选人】play_round 检测到『請選擇要複製卡牌的戰鬥員』-> 选 1 号位并 ENTER 确认...")
             self.ctx.input.tap_card(1, times=1, delay_after=0.45, label="【卡牌复制】选1号位(键1)")
             self.ctx.input.tap_action("confirm", delay_after=1.2, label="【卡牌复制】ENTER确认")
+            return True
+        if self.is_copy_complete_popup(raw_img, state):
+            # 2026/12/19 20:14 实机：卡牌復製完成双卡展示弹窗被误判战斗 100 分 → 盲出牌 10 轮
+            logger.info("【卡牌複製完成】play_round 检测到双卡面展示弹窗 -> 按 ENTER 关闭推进（绝不出牌）...")
+            self.ctx.input.tap_action("confirm", delay_after=1.1, label="【卡牌複製完成】ENTER关闭")
             return True
         # 单场战斗熔断：round_count 只在结算界面重置；若同一场战斗连续执行 >200 轮（正常 3-8 轮）
         # 说明画面卡在战斗态空转（既未胜也未败）→ 记录告警并停止智能出牌，交由看门狗/主人处理。

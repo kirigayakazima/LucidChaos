@@ -896,6 +896,25 @@ class SceneRouter:
             return True
 
         # -------------------------------------------------------------
+        # 「卡牌複製完成」双卡面展示弹窗（2026/12/19 20:14 实机卡死 10 轮）
+        #   选 1 号位 ENTER 后弹出：顶部居中「卡牌復製完成」+ 两张 劍之共鳴 卡面
+        #   （技能 / 生成3張劍穗 / 持續1回合 / 已復製）→ 被误判 BATTLE 100 分 → 盲出牌 10 轮。
+        #   底部「點擊畫面可關閉視窗。ENTER」OCR 读不到。提权探针实测：ENTER 一次即关闭，
+        #   关掉后回到战后结算奖励画面（復製卡牌 / 裝備 / 信用點數 / ENTER 獲得）。
+        # -------------------------------------------------------------
+        try:
+            from .evaluators import is_copy_complete_popup as _is_copy_done
+            _copy_done_hit = _is_copy_done(text_corpus, ocr_targets or [])
+        except Exception:  # noqa: BLE001
+            _copy_done_hit = False
+        if _copy_done_hit:
+            self._record(state, "safety:copy_complete_confirm")
+            logger.info("【卡牌複製完成】检测到双卡面展示弹窗 -> 按 ENTER 关闭推进...")
+            if not self.ctx.input.tap_action("confirm", delay_after=1.1, label="【卡牌複製完成】ENTER关闭"):
+                self.ctx.input.click_rel(0.50, 0.50, delay_after=1.1, label="【卡牌複製完成】点击画面关闭")
+            return True
+
+        # -------------------------------------------------------------
         # 单卡「獲得卡牌」奖励弹窗（2026/12/19 17:31 实机卡死修复）
         #   事件「甘受污…强制獲得詛咒卡牌」后弹出：顶部中央「獲得卡牌」+ 单张卡面（名稱/消滅/說明文字）。
         #   OCR 常把標題读成「得卡牌」「獲卡牌」；此时 eval 只有 45 分→UNKNOWN 静默卡死。

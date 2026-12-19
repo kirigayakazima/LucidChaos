@@ -258,6 +258,42 @@ def is_copy_card_hero_screen(text_corpus: str, ocr_targets: Optional[list] = Non
     return bool(has_enter or strong)
 
 
+# =====================================================================
+# 「卡牌複製完成」双卡面展示弹窗（2026/12/19 20:14 实机卡死 10 轮）
+#   选 1 号位 + ENTER 后弹出：顶部中央「卡牌復製完成」(OCR 可能漏字/异体)，
+#   中间两张卡面（劍之共鳴 技能 生成3張劍穗 持續1回合 獲得士氣2 …），
+#   底部「點擊畫面可關閉視窗。ENTER」OCR 几乎读不到 → eval_battle 被「技能/持續1回合/已復製」
+#   骗到 100 分 → 智能出牌盲按 1~10/E 十轮。实测（提权探针 20:17）ENTER 一次即关闭，
+#   关掉后回到战后结算奖励画面（復製卡牌/裝備/信用點數/ENTER 獲得）。
+# =====================================================================
+def is_copy_complete_popup(text_corpus: str, ocr_targets: Optional[list] = None) -> bool:
+    corpus = text_corpus or ""
+    targets = list(ocr_targets or [])
+    if not corpus and targets:
+        corpus = " ".join((getattr(t, "text", "") or "") for t in targets)
+    compact = re.sub(r"\s+", "", corpus or "")
+    if not compact:
+        return False
+    # 真战斗/选牌页排除
+    if re.search(r"\b\d{1,2}\s*/\s*10\b", corpus) or any(k in corpus.upper() for k in ("CTRL", "F1", "F2", "F3")):
+        return False
+    # 标题必须出现在画面上方居中（rx 0.25~0.75, ry 0.08~0.30）
+    title_hit = False
+    for t in targets:
+        tt = re.sub(r"\s+", "", getattr(t, "text", "") or "")
+        rx, ry = getattr(t, "center_rel", (0.5, 0.0))
+        if 0.25 <= rx <= 0.75 and 0.08 <= ry <= 0.30 and re.search(r"卡牌[復複复][製制]?[完竞]成", tt):
+            title_hit = True
+            break
+    if not title_hit and re.search(r"卡牌[復複复][製制]?[完竞]成", compact):
+        # 没有 targets 时退化为全文匹配（但仍要求无手牌计数）
+        title_hit = True
+    if not title_hit:
+        return False
+    # 双卡展示特征：技能/已復製(已复制)/生成…卡牌 等，或直接有複製完成标题即可（标题极特异）
+    return True
+
+
 class SceneEvaluators:
     @classmethod
     def _get_template(cls, rel_path: str) -> Optional[np.ndarray]:
@@ -850,6 +886,12 @@ class SceneEvaluators:
         #   这里被手牌边缘/背景打 55 分 → handle_battle 无战斗证据拒绝出牌 → 静默 10 轮安全停止。
         if is_copy_card_hero_screen(text_corpus, ocr_targets):
             return 0.0, {"veto": "copy_card_hero_screen"}
+
+        # Veto（2026/12/19 20:14 实机卡死 10 轮）：「卡牌復製完成」双卡面展示弹窗。
+        #   顶部居中标题 + 两张卡面（技能/生成3張劍穗/已復製）→ 被误当战斗 100 分 → 盲出牌 10 轮；
+        #   实测 ENTER 一次即关闭，回到战后结算奖励画面。
+        if is_copy_complete_popup(text_corpus, ocr_targets):
+            return 0.0, {"veto": "copy_complete_popup"}
 
         # Veto: 零号系统/卡厄思分支/大厅界面（背景科技台座边缘密度高，但包含零号系统/法典文字）
         if any(k in text_corpus for k in ["零號系統", "零号系统", "零號", "零号", "選擇法典", "选择法典", "法典紀錄", "備援協議", "卡厄思顯現", "卡厄思显现", "卡厄思", "方舟都市", "戰鬥員", "出擊"]):
