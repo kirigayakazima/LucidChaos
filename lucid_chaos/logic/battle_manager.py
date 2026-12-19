@@ -625,7 +625,7 @@ class BattleManager:
             return False
         if ((any(k in text_corpus for k in ["靈光", "灵光", "一閃", "一闪"]) and any(k in text_corpus for k in ["選擇", "选择", "選", "选", "效果", "查看内容", "查看內容", "CAPS"])) or
             (("查看內容" in text_corpus or "查看内容" in text_corpus) and ("長按卡牌" in text_corpus or "长按卡牌" in text_corpus or "CAPS" in text_corpus)) or
-            any(k in text_corpus for k in ["選擇您的命運", "选择您的命运", "您的命運", "您的命运", "選擇命運", "选择命运", "欲適用的命運", "欲适用的命运"]) or
+            any(k in text_corpus for k in ["選擇您的命運", "选择您的命运", "您的命運", "您的命运", "你的命運", "你的命运", "選摆你的命", "选摆你的命", "撰摆你的命", "選擇命運", "选择命运", "欲適用的命運", "欲适用的命运"]) or
             (any(k in text_corpus for k in ["命運卡牌", "命运卡牌", "命運效果", "命运效果"]) and any(k in text_corpus for k in ["ENTER", "F1", "AP1", "確認", "确认"]))):
             return True
         return False
