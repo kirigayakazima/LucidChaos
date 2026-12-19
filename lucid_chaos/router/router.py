@@ -887,12 +887,15 @@ class SceneRouter:
         except Exception:  # noqa: BLE001
             _equip_detail_hit = False
         if _equip_detail_hit:
-            self._record(state, "safety:equip_detail_return")
-            # 2026/12/19 19:04 实机实测：该弹窗 ENTER 按 10 次画面不变；**ESC 一次即关闭**
-            #（关闭后露出战后/事件结算画面）。底部左侧「返回」提示即 ESC。
-            logger.info("【装备详情】检测到装备/属性详情弹窗（獨特卡牌平均費用+攻擎力/防力+返回）-> 按 ESC 返回...")
-            if not self.ctx.input.tap_action("cancel", delay_after=1.1, label="【装备详情】ESC返回"):
-                self.ctx.input.click_rel(0.127, 0.983, delay_after=1.1, label="【装备详情】点击返回")
+            self._record(state, "safety:equip_loot_claim")
+            # 2026/12/19 20:30 提权探针纠正（关键）：这不是"只读装备详情"，而是**战后战利品
+            #   「請選擇裝備。」领取页**。ESC = 底部「返回」→ 退回战利品列表；列表 ENTER → 又回到
+            #   本页 → 20:26–20:27 实测 6 轮「结算↔装备选择」无限 ping-pong。
+            #   探针实测正确动作：点右下【確認】(0.845, 0.954) → 进入「結算」页 → ENTER 繼續進行。
+            #   本页装备全部领取（不点提煉、不花信用點數），绝不按 ESC。
+            logger.info("【装备领取】检测到战后战利品『請選擇裝備。』领取页 -> 点击右下【確認】领取并推进（绝不ESC）...")
+            if not self.ctx.input.click_rel(0.845, 0.954, delay_after=1.3, label="【装备领取】点击確認"):
+                self.ctx.input.tap_action("confirm", delay_after=1.3, label="【装备领取】ENTER確認")
             return True
 
         # -------------------------------------------------------------

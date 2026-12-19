@@ -957,9 +957,10 @@ class StoryPusher:
             # 2026/12/19 18:48 实机卡死 17+ 轮：装备详情弹窗（第二手段/天使之環 + 攻擎力/防力 + ENTER 返回）
             # 被描述文字骗成战斗 → 每 10 秒空按 10 张牌+E。误进战斗处理也先按 ENTER 返回。
             if self.battle_mgr.is_equip_detail_popup(raw_img, state):
-                # 实机实测(19:04)：该弹窗 ENTER 无效，ESC 一次即关闭
-                logger.info("【装备详情】战斗中检测到装备/属性详情弹窗 -> 按 ESC 返回（绝不出牌）...")
-                self.ctx.input.tap_action("cancel", delay_after=1.1, label="【装备详情】ESC返回")
+                # 2026/12/19 20:30 探针纠正：这是战后战利品「請選擇裝備。」领取页，ESC=返回会与结算页
+                #   形成无限 ping-pong。正确动作：点右下【確認】领取并推进。
+                logger.info("【装备领取】战斗中检测到战利品『請選擇裝備。』领取页 -> 点击【確認】推进（绝不ESC/不出牌）...")
+                self.ctx.input.click_rel(0.845, 0.954, delay_after=1.3, label="【装备领取】点击確認")
                 return True
             if auto_status == 'ACTIVE':
                 tries = getattr(self, "_smart_auto_off_tries", 0)

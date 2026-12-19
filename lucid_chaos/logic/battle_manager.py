@@ -969,9 +969,10 @@ class BattleManager:
             self.ctx.input.tap_action("confirm", delay_after=1.1, label="【灵光展示】ENTER关闭")
             return True
         if self.is_equip_detail_popup(raw_img, state):
-            # 实机实测(19:04)：该弹窗 ENTER 无效，ESC 一次即关闭
-            logger.info("【装备详情】play_round 检测到装备/属性详情弹窗 -> 按 ESC 返回（绝不出牌）...")
-            self.ctx.input.tap_action("cancel", delay_after=1.1, label="【装备详情】ESC返回")
+            # 2026/12/19 20:30 探针纠正：战后战利品「請選擇裝備。」领取页，ESC=返回会与结算页无限 ping-pong。
+            #   正确动作：点右下【確認】(0.845, 0.954) 领取并推进。
+            logger.info("【装备领取】play_round 检测到战利品『請選擇裝備。』领取页 -> 点击【確認】推进（绝不出牌）...")
+            self.ctx.input.click_rel(0.845, 0.954, delay_after=1.3, label="【装备领取】点击確認")
             return True
         if self.is_copy_card_hero_screen(raw_img, state):
             # 2026/12/19 19:07 实机：Boss 战后「請選擇要複製卡牌的戰鬥員」被误判战斗中 → 静默 10 轮安全停止
