@@ -511,8 +511,8 @@ class BattleManager:
         text_corpus = " ".join(state.raw_texts) if state else ""
         if any(k in text_corpus for k in ["零號系統", "零号系统", "零号系統", "選擇法典", "选择法典"]):
             return False
-        has_epiphany = any(k in text_corpus for k in ["靈光一閃", "灵光一闪", "靈光", "灵光", "一閃", "一闪", "【靈光一】", "靈光一"])
-        has_hero = any(k in text_corpus for k in ["戰鬥員", "战斗员", "戰鬥", "战斗", "隊員", "队员", "欲獲得", "欲获得", "請選擇", "请选择", "撐欲瘦得", "撑欲瘦得", "門眞", "门真", "的門眞", "的门真", "的眞", "的真"])
+        has_epiphany = any(k in text_corpus for k in ["靈光一閃", "灵光一闪", "靈光", "灵光", "一閃", "一闪", "【靈光一】", "靈光一", "光一閣", "光一阁", "【光一", "光一"])
+        has_hero = any(k in text_corpus for k in ["戰鬥員", "战斗员", "戰鬥", "战斗", "隊員", "队员", "欲獲得", "欲获得", "請選擇", "请选择", "撐欲瘦得", "撑欲瘦得", "門眞", "门真", "的門眞", "的门真", "的眞", "的真", "摆欲得", "摆欲", "欲得", "欲獲"])
         return has_epiphany and has_hero
 
     @classmethod

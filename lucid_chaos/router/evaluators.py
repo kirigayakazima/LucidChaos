@@ -269,8 +269,10 @@ class SceneEvaluators:
             return 0.0, {"veto": "card_reward_assign_screen"}
 
         # Feature 1: Prompt text keywords ("請選擇欲獲得【靈光一閃】的戰鬥員")
-        has_epiphany_word = any(k in text_corpus for k in ["靈光一閃", "灵光一闪", "靈光", "灵光", "一閃", "一闪", "【靈光一】", "靈光一"])
-        has_hero_word = any(k in text_corpus for k in ["戰鬥員", "战斗员", "欲獲得", "欲获得", "請選擇", "请选择", "的眞", "撑欲瘦得"])
+        # OCR 变体（2026/12/19 14:21 实锤）：该界面低对比度时只读出底部提示
+        #   '摆欲得' + '（光一閣】'（= 請選擇欲獲得【靈光一閃】的戰鬥員），必须容忍变体。
+        has_epiphany_word = any(k in text_corpus for k in ["靈光一閃", "灵光一闪", "靈光", "灵光", "一閃", "一闪", "【靈光一】", "靈光一", "光一閣", "光一阁", "【光一", "光一閣】", "光一"])
+        has_hero_word = any(k in text_corpus for k in ["戰鬥員", "战斗员", "欲獲得", "欲获得", "請選擇", "请选择", "的眞", "撑欲瘦得", "摆欲得", "摆欲", "欲得", "欲獲"])
         if has_epiphany_word and has_hero_word:
             score += 85.0
         elif has_epiphany_word and any(k in text_corpus for k in ["戰", "战", "獲", "获"]):

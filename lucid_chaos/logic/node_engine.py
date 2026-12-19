@@ -950,11 +950,12 @@ class NodeDecisionEngine:
                     return False
         except Exception:  # noqa: BLE001
             pass
-        has_epiphany = any(k in text_corpus for k in ["靈光一閃", "灵光一闪", "靈光", "灵光", "一閃", "一闪", "【靈光一】", "靈光一"])
+        has_epiphany = any(k in text_corpus for k in ["靈光一閃", "灵光一闪", "靈光", "灵光", "一閃", "一闪", "【靈光一】", "靈光一", "光一閣", "光一阁", "【光一", "光一"])
         has_hero = any(k in text_corpus for k in [
             "戰鬥員", "战斗员", "隊員", "队员", "欲獲得", "欲获得",
             "撐欲瘦得", "撑欲瘦得", "門眞", "门真", "的門眞", "的门真",
             "的眞", "的真", "的圍", "的戟問", "的戰",
+            "摆欲得", "摆欲", "欲得", "欲獲",
         ])
         return has_epiphany and has_hero
 
