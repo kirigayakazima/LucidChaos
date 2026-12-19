@@ -152,7 +152,11 @@ class ScreenOverlay:
             color = m.get("color", "#FFD740")
             cx = int(rx * cw)
             cy = int(ry * ch)
-            bx1, by1, bx2, by2 = cx - 44, cy - 64, cx + 44, cy + 64
+            # 2026/12/19 主人反馈「识别框大小不是动态的」：原为固定 88x128 像素，换分辨率/窗口缩放就错位。
+            # 改为相对画布比例（约 1280x720 下的 88x128），任何窗口尺寸都贴合卡牌大小。
+            half_w = max(18, int(round(0.0344 * cw)))
+            half_h = max(26, int(round(0.0889 * ch)))
+            bx1, by1, bx2, by2 = cx - half_w, cy - half_h, cx + half_w, cy + half_h
             self.canvas.create_rectangle(bx1, by1, bx2, by2, outline=color, width=3 if rank <= 2 else 2)
             if getattr(self, "_capture_excluded", False):
                 r = 14

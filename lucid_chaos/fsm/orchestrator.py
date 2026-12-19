@@ -7,6 +7,8 @@ import time
 import logging
 from typing import Dict, Any
 
+import cv2
+import numpy as np
 import win32con
 
 from .engine import FSMContext, FSMStateId, StateNode
@@ -153,10 +155,47 @@ class ChaosOrchestrator:
 
     def _ensure_speed_2x(self, img, game_state) -> None:
         """
-        局内常驻 2X 补刀：右上角 ⏩/AUTO 未点亮就点亮一次。
+        全程 2X 倍速保活（2026/12/19 主人要求"全程开2倍速 Ctrl"）。
 
-        - 只在 `should_activate_speed(scene)` 的场景做（对白/战斗自己管，重复点会把开关关掉）
-        - 放在场景动作之后，不抢主动作；带冷却，避免连点时把开关反复切换
+        原实现依赖 OCR 读到 CTRL 字样且限定 7 个场景，实测多局 0 次触发。
+        改为纯像素检测：右上角 slot2 (rx 0.845~0.915, ry 0.025~0.10) 金色像素 >=45 视为已点亮；
+        图标存在但偏灰 → 按 CTRL 切 2 倍速（带 2.5s 冷却防连续切换把倍速关掉）。
+        """
+        if not getattr(self, "story_pusher", None) or img is None or getattr(img, "size", 0) == 0:
+            return
+        now = time.time()
+        if now - getattr(self, "_speed_2x_last_ts", 0.0) < 2.5:
+            return
+        try:
+            h, w = img.shape[:2]
+            crop = img[int(0.025 * h):int(0.10 * h), int(0.845 * w):int(0.915 * w)]
+            if crop.size == 0:
+                return
+            hsv = cv2.cvtColor(crop, cv2.COLOR_BGR2HSV)
+            gold = int(np.count_nonzero(cv2.inRange(hsv, np.array([10, 80, 110]), np.array([35, 255, 255]))))
+            gray = cv2.cvtColor(crop, cv2.COLOR_BGR2GRAY)
+            bright = int(np.count_nonzero(gray > 110))
+            route_name = getattr(getattr(game_state, "route", None), "name", "")
+            if gold >= 45:
+                self._speed_2x_fails = 0
+                return
+            if bright < 25:
+                return  # 本画面右上角没有倍速图标（大厅/选关/过渡）
+            if route_name in ("STAGE_MAP", "HOME_LOBBY", "UNKNOWN", "CODEX_SELECT", ""):
+                return
+            fails = getattr(self, "_speed_2x_fails", 0)
+            if fails >= 6:
+                return
+            self._speed_2x_last_ts = now
+            self._speed_2x_fails = fails + 1
+            logger.info(f"【全局2X】slot2 金色像素={gold}（未点亮）-> 按 CTRL 激活 2 倍速 [{route_name}]")
+            self.ctx.input.tap_action("toggle_speed", delay_after=0.25, label="【全局2X】CTRL激活倍速")
+        except Exception as e:  # noqa: BLE001
+            logger.debug(f"【全局2X】检查失败（忽略）: {e}")
+
+    def _ensure_speed_2x_legacy(self, img, game_state) -> None:
+        """
+        旧版：仅 should_activate_speed(scene) 的 7 个场景，经 OCR CTRL 触发。保留未调用。
         """
         if not getattr(self, "story_pusher", None) or img is None:
             return

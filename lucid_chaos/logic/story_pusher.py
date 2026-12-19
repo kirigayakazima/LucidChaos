@@ -709,6 +709,7 @@ class StoryPusher:
             bx, by, area = badges[0]
             pod_rx = min(0.85, max(0.20, bx + 0.08))
             pod_ry = 0.360
+            self._therapy_empty_ticks = 0
             logger.info(f"【治疗中心】检测到 {len(badges)} 位待治疗角色，选中第 1 位受创角色 (坐标: {pod_rx:.3f}, {pod_ry:.3f})...")
             self.ctx.input.click_rel(pod_rx, pod_ry, delay_after=0.4, label="【治疗中心】选中受创角色")
             time.sleep(0.3)
@@ -748,7 +749,16 @@ class StoryPusher:
             logger.info("【治疗中心】当前画面已不处于治疗中心界面，跳过退出动作。")
             return False
 
-        logger.info("【治疗中心】未检测到受创角色，所有战斗员记忆已消除完成 -> 点击左上角【<】退出治疗中心...")
+        # 2026/12/19 14:55 实锤死循环：刚点进治疗中心的第一帧画面尚未加载完（徽章还没渲染出来），
+        # 原逻辑立刻判定"未检测到受创角色"退出 → 回到崩溃画面 → 又被点进治疗中心 → 无限循环 20 次。
+        # 修复：连续多帧（且隔 0.8s 重截）都检测不到徽章才判定真空，否则等待/重试。
+        self._therapy_empty_ticks = getattr(self, "_therapy_empty_ticks", 0) + 1
+        if self._therapy_empty_ticks < 4:
+            logger.info(f"【治疗中心】未检测到受创角色徽章（第 {self._therapy_empty_ticks}/4 帧，可能画面仍在加载）-> 等待后重试...")
+            time.sleep(0.8)
+            return True
+        self._therapy_empty_ticks = 0
+        logger.info("【治疗中心】连续 4 帧未检测到受创角色，确认记忆已消除完毕 -> 点击左上角【<】退出治疗中心...")
         self.ctx.input.click_area_rel(0.02, 0.02, 0.06, 0.07, delay_after=1.2, label="【治疗中心】退出返回")
         return True
 

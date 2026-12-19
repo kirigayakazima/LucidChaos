@@ -443,6 +443,19 @@ class SceneRouter:
         # 按主人规则：进入【治療中心】自动用「消除記憶」解除深层创伤，避免角色带崩溃状态卡住下一把
         if any(w in text_corpus for w in ["觸發精神異常", "触发精神异常", "發精神常", "精神嚴重崩潰", "精神殿重崩溃", "損傷資料", "损傷餐料"]):
             logger.info("【精神异常结算】检测到战后「觸發精神異常」界面 -> 点击绿色【治療中心】(0.675, 0.875) 自动消除记忆治疗...")
+            # 熔断（2026/12/19 14:55 实锤）：该界面 2 分钟内反复出现 >=8 次（治疗→退出→又崩溃）说明陷入死循环，
+            # 不能再无限点治疗中心；记录并请求安全停止。
+            _now_cb = time.time()
+            _cb_times = [t for t in getattr(self, "_trauma_loop_ts", []) if _now_cb - t < 120.0]
+            _cb_times.append(_now_cb)
+            self._trauma_loop_ts = _cb_times
+            if len(_cb_times) >= 8:
+                logger.error(f"【精神异常熔断】2 分钟内第 {len(_cb_times)} 次回到『觸發精神異常』界面 -> 判定治疗/退出死循环，安全停止脚本...")
+                try:
+                    self.ctx.running = False
+                except Exception:  # noqa: BLE001
+                    pass
+                return True
             # P3 遥测（主人 2026/12/19）：崩溃点自动存整帧证据，下次直接看图定位死因
             try:
                 import time as _time
