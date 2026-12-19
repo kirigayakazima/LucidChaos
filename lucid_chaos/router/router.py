@@ -1786,21 +1786,17 @@ class SceneRouter:
             time.sleep(0.25)
             return True
 
-        logger.info("【未知巡航】画面连续 3 帧未知，点击右下角安全区推进...")
+        # 2026/12/19 P0 路由门控（vision-router-audit 建议）：**UNKNOWN 零点击**。
+        # 原逻辑：画面连续 3 帧未知就盲点右下角 (0.85,0.85)"安全区推进"。
+        # 一天里这个盲点先后点到过信息面板 End/撤退（提前结束整局）、点进过局外菜单、
+        # 在名册误判时乱按。未知画面 = 我们不知道它是什么 → 任何点击/按键都是赌。
+        # 现在：保持静默等待（间隔拉长到 0.8s 降低空转），只记录一次告警；不点击、不按键、不 ESC。
+        # 有明确证据的自愈动作（全图视角 M 键、橙色离开/获得按钮）已在上方分支处理，不受影响。
         self._unknown_streak = 0
-        # 2026/12/19 14:28 实锤：右下角 (0.85,0.85) 盲点会命中信息面板的 End(0.83,0.949)/撤退，
-        # 提前结束整局。盲点前先对右下角做定向 OCR，发现 End/撤退/返回 就改按 ESC 关面板（绝不点 End）。
-        try:
-            _br = raw_img[int(0.80 * raw_img.shape[0]):, int(0.60 * raw_img.shape[1]):]
-            if _br.size > 0:
-                _brz = cv2.resize(_br, None, fx=1.6, fy=1.6, interpolation=cv2.INTER_CUBIC)
-                _brtxt = " ".join((getattr(t, "text", "") or "") for t in (self.ctx.vision.locate_all_texts(_brz, min_score=0.3) or []))
-                if ("End" in _brtxt and "撤退" in _brtxt) or ("撤退" in _brtxt and any(w in _brtxt for w in ("卡厄思", "存檔", "存档", "带回船"))):
-                    logger.warning("【未知巡航护栏】右下角定向 OCR 发现信息面板 End/撤退 -> 改按 ESC 关闭面板，绝不盲点 End...")
-                    self._record(state, "safety:unknown_info_panel_esc")
-                    self.ctx.input.tap_action("cancel", delay_after=1.0, label="【未知巡航】ESC关信息面板")
-                    return True
-        except Exception:  # noqa: BLE001
-            pass
-        self.ctx.input.click_rel(0.85, 0.85, delay_after=0.8)
+        _unk_n = getattr(self, "_unknown_silent_count", 0) + 1
+        self._unknown_silent_count = _unk_n
+        if _unk_n == 1 or _unk_n % 10 == 0:
+            logger.warning(f"【未知画面】连续 3 帧无法确定场景（第 {_unk_n} 次）-> 零点击静默等待画面变化（绝不盲点）")
+        self._record(state, "safety:unknown_zero_click_wait")
+        time.sleep(0.8)
         return True
