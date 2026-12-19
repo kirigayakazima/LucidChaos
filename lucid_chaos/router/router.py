@@ -847,6 +847,25 @@ class SceneRouter:
             return True
 
         # -------------------------------------------------------------
+        # 单卡「獲得卡牌」奖励弹窗（2026/12/19 17:31 实机卡死修复）
+        #   事件「甘受污…强制獲得詛咒卡牌」后弹出：顶部中央「獲得卡牌」+ 单张卡面（名稱/消滅/說明文字）。
+        #   OCR 常把標題读成「得卡牌」「獲卡牌」；此时 eval 只有 45 分→UNKNOWN 静默卡死。
+        #   这是单卡展示确认页（非三选一/非分配），按 ENTER 关闭即可；若 ENTER 无效点中央关闭。
+        # -------------------------------------------------------------
+        _get_card_title = any(
+            any(k in (getattr(t, "text", "") or "") for k in ("獲得卡牌", "获得卡牌", "得卡牌", "獲卡牌"))
+            and 0.30 <= getattr(t, "center_rel", (0.5, 0.0))[0] <= 0.70
+            and 0.08 <= getattr(t, "center_rel", (0.5, 0.0))[1] <= 0.30
+            for t in (ocr_targets or [])
+        )
+        _is_multi_choice = any(k in text_corpus for k in ("請選擇", "请选择", "3選1", "三選一", "三选一", "欲領取", "欲领取", "欲獲得", "欲获得", "卡牌獎勵", "卡牌奖励", "跳過", "跳过", "F1"))
+        if _get_card_title and not _is_multi_choice:
+            self._record(state, "safety:card_obtained_popup")
+            logger.info("【獲得卡牌】检测到单卡获得弹窗 -> 按 ENTER 确认关闭推进...")
+            self.ctx.input.tap_action("confirm", delay_after=1.1, label="【獲得卡牌】ENTER确认")
+            return True
+
+        # -------------------------------------------------------------
         # Single-card「靈光一閃」展示页：仅顶部标题「靈光一閃」+ 中央单卡，无3选1/选人/卡组文案
         # -------------------------------------------------------------
         has_top_epiphany_title = any(
