@@ -892,7 +892,11 @@ class StoryPusher:
             w in text_corpus for w in ("攻擊", "攻击", "技能", "強化", "强化", "片鱗", "片鳞",
                                        "明滅", "明灭", "結束回合", "结束回合", "點數不足", "点数不足")
         )
-        if _has_space_hint or _narration_line or (not has_battle_ui and state.screen == ScreenState.DIALOG):
+        # ⚠️ 2026/12/19 21:10 实机反例：真实战斗中选中卡牌后，卡面详情会在底部显示大段描述
+        #   （「對隨機敵人造成219%的傷害 生成1張劍穗…」）→ 若 _narration_line 独立成立就会误按
+        #   SPACE 并卡住。因此「底部整句旁白」只在**无手牌计数 N/10** 时才作为演出证据；
+        #   明确的 SPACE 提示（右下角按键提示）仍然优先。
+        if _has_space_hint or (not has_battle_ui and (_narration_line or state.screen == ScreenState.DIALOG)):
             logger.info("【战斗护栏】画面是剧情旁白演出（SPACE 提示 / 底部整句旁白 / 无手牌计数）-> 按 SPACE 推进剧情...")
             self.ctx.input.tap_action("advance_dialogue", delay_after=0.6, label="【战斗】推进剧情(SPACE)")
             return True
