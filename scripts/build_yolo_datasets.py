@@ -6,6 +6,7 @@ Also writes a 12-tile visual QA grid to verify detection bounding boxes before C
 """
 from __future__ import annotations
 
+import argparse
 import json
 import random
 import re
@@ -30,6 +31,8 @@ from lucid_chaos.router.scene_types import SceneType, text_locked_scene
 
 OUT_DIR = Path(r"C:\Users\xuaner\.gemini\antigravity\brain\26aeca17-ff86-4336-9a26-16438e2eb52e\scratch")
 OUT_DIR.mkdir(parents=True, exist_ok=True)
+# 原始截图素材目录（本地会话 artifacts）；输出目录可用 --out-dir 单独指定。
+ART_DIR = OUT_DIR.parent
 CLS_ZIP = OUT_DIR / "yolo_scene_cls.zip"
 DET_ZIP = OUT_DIR / "yolo_ui_det.zip"
 QA_GRID = OUT_DIR / "yolo_det_qa_grid.jpg"
@@ -123,6 +126,29 @@ AUTO_GT = {
     "20261213-181831_EVENT_局内互动事件.png": "EVENT_CHOICE",
     "20261213-182035_EPIPHANY_SELECTION_灵光一闪选人.png": "EPIPHANY_HERO",
     "20261213-185313_MAP_NAVIGATION_治療中心.png": "TREATMENT_CENTER",
+    # 2026-12-18 银河系灾害局复跑新增采集：人工看图 + 对照 chaos_bot.log 确认。
+    # 注意：fixtures_auto 的 screen= 是取证时的路由结果，不等于 Ground-Truth。
+    "20261218-183009_CAMP_营地与商店.png": "CAMP_SHOP",
+    "20261218-183647_EPIPHANY_SELECTION_-.png": "EPIPHANY_CARDS",
+    "20261218-183701_EVENT_-.png": "EVENT_CHOICE",
+    # 这三张实为「裝備」分配界面（輝煌寶珠/符文圖騰之錘），旧自动标签把其中两张错标成 EVENT_CHOICE。
+    "20261218-184811_EVENT_局内互动事件_stuck4.png": "EQUIP_ASSIGN",
+    "20261218-184814_EQUIP_SELECTION_获得装备分配_stuck6.png": "EQUIP_ASSIGN",
+    "20261218-184816_EVENT_局内互动事件_stuck7.png": "EQUIP_ASSIGN",
+    "20261218-185153_MAP_NAVIGATION_治療中心.png": "TREATMENT_CENTER",
+    # 角色剧情对白气泡：路由与 YOLO 首选一致（CUTSCENE_DIALOG），补进训练集改善稀有类。
+    "20261218-185617_DIALOG_剧情对白演出_stuck5.png": "CUTSCENE_DIALOG",
+    # 以下为不适合进入分类训练集的帧：
+    # - TIP教程浮层（天上防護牆 Lv.60 / 下一步）不属于 14 类场景，旧版被误标成 EVENT_CHOICE；
+    # - 黑屏过渡帧无画面信息；未知巡航帧置信度不足、真实场景无法确认。
+    "20261218-185202_EVENT_局内互动事件_stuck4.png": "__SKIP__",
+    "20261218-185203_EVENT_局内互动事件_stuck5.png": "__SKIP__",
+    "20261218-185205_EVENT_局内互动事件_stuck6.png": "__SKIP__",
+    "20261218-185212_UNKNOWN_-_stuck4.png": "__SKIP__",
+    "20261218-185616_UNKNOWN_未知巡航_stuck4.png": "__SKIP__",
+    "20261218-191600_EVENT_局内互动事件_stuck4.png": "__SKIP__",
+    "20261218-191601_EVENT_局内互动事件_stuck5.png": "__SKIP__",
+    "20261218-191603_EVENT_局内互动事件_stuck6.png": "__SKIP__",
 }
 
 
@@ -306,6 +332,16 @@ def extract_det_boxes(
 
 
 def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--out-dir", type=Path, default=None,
+                        help="输出数据集 zip / QA 图的目录（默认写回 scratch；素材仍从 ART_DIR 读取）")
+    args = parser.parse_args()
+    out_dir = args.out_dir.resolve() if args.out_dir else OUT_DIR
+    out_dir.mkdir(parents=True, exist_ok=True)
+    cls_zip = out_dir / "yolo_scene_cls.zip"
+    det_zip = out_dir / "yolo_ui_det.zip"
+    qa_grid = out_dir / "yolo_det_qa_grid.jpg"
+
     vs = VisionService()
     classifier = ScenePoolClassifier(min_threshold=50.0, min_margin=15.0, max_jitter=0)
 
@@ -322,6 +358,9 @@ def main():
         return False
 
     def collect_frame(path: Path, forced_scene: Optional[str] = None, trust_threshold: float = 65.0):
+        # 显式排除：必须在去重/分类之前返回，不能把 "__SKIP__" 当成一个类别写进数据集。
+        if forced_scene == "__SKIP__":
+            return
         img = imread_crop169(path)
         if img is None:
             return
@@ -373,7 +412,7 @@ def main():
         collect_frame(p, forced_scene=AUTO_GT.get(p.name))
 
     # 5. artifact directory screenshots (to boost rarer scenes like BATTLE/CUTSCENE/HOME)
-    art_dir = OUT_DIR.parent
+    art_dir = ART_DIR
     art_cands = list(art_dir.glob("*.png")) + list((art_dir / ".user_uploaded").glob("*.*"))
     for p in sorted(art_cands):
         arr = np.fromfile(str(p), dtype=np.uint8)
@@ -392,7 +431,7 @@ def main():
 
     rng = random.Random(42)
     cls_train, cls_val = Counter(), Counter()
-    with zipfile.ZipFile(CLS_ZIP, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+    with zipfile.ZipFile(cls_zip, "w", compression=zipfile.ZIP_DEFLATED) as zf:
         idx = 0
         for sc, imgs in sorted(by_cls.items()):
             if len(imgs) < 2:
@@ -415,7 +454,7 @@ def main():
                 else:
                     cls_train[sc] += 1
 
-    print("=== CLS Dataset ===", CLS_ZIP.name, f"({CLS_ZIP.stat().st_size / 1e6:.2f} MB)")
+    print("=== CLS Dataset ===", cls_zip, f"({cls_zip.stat().st_size / 1e6:.2f} MB)")
     for sc in sorted(set(cls_train) | set(cls_val)):
         print(f"  {sc:22s}: train={cls_train[sc]:3d}  val={cls_val[sc]:3d}")
     print(f"  TOTAL: train={sum(cls_train.values())} val={sum(cls_val.values())}")
@@ -432,7 +471,7 @@ def main():
     qa_tiles: List[np.ndarray] = []
     qa_sc_counts = Counter()
 
-    with zipfile.ZipFile(DET_ZIP, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+    with zipfile.ZipFile(det_zip, "w", compression=zipfile.ZIP_DEFLATED) as zf:
         yaml_lines = [
             "path: /content/ds_det",
             "train: images/train",
@@ -480,13 +519,13 @@ def main():
         qa_tiles.append(np.zeros((360, 640, 3), dtype=np.uint8))
     rows_img = [np.hstack(qa_tiles[r * 3:(r + 1) * 3]) for r in range(4)]
     grid = np.vstack(rows_img)
-    cv2.imencode(".jpg", grid, [cv2.IMWRITE_JPEG_QUALITY, 90])[1].tofile(str(QA_GRID))
+    cv2.imencode(".jpg", grid, [cv2.IMWRITE_JPEG_QUALITY, 90])[1].tofile(str(qa_grid))
 
-    print("=== DET Dataset ===", DET_ZIP.name, f"({DET_ZIP.stat().st_size / 1e6:.2f} MB)")
+    print("=== DET Dataset ===", det_zip, f"({det_zip.stat().st_size / 1e6:.2f} MB)")
     print(f"  images: train={det_split_counts['train']} val={det_split_counts['val']} (negatives={len(det_selected) - len(positives)})")
     for k in DET_CLASSES:
         print(f"  box[{k:20s}]: {box_counts[k]}")
-    print("  QA grid:", QA_GRID)
+    print("  QA grid:", qa_grid)
 
 
 if __name__ == "__main__":
