@@ -229,8 +229,20 @@ class SceneEvaluators:
         #     弱青 + 右侧箭头模板(>=0.60，放宽但绝非单票) → 只给 55 分（不是 65 满分票）；
         #     名册/档案虽也有类似青色(0.038~0.119)和箭头分(0.68~0.71)，但已被最上方 hard veto 拦下，
         #     不会走到这里。其余界面无箭头(<=0.4) 仍拿不到分 → 弱证据不再单票放行。
-        _route_text = any(k in text_corpus for k in ("選擇下方分支", "选择下方分支", "上方分支", "下方分支", "中間分支", "中间分支", "預測路徑", "预测路径"))
-        if _cyan_weak_pending and (_arrow_max >= 0.60 or (_route_text and _arrow_max >= 0.45)):
+        # 2026/12/19 18:00 实机二次修正：弱青+arrow>=0.60 太松 —— 实测战斗画面 arrow=0.680、信息面板 0.726
+        # 都被这条送进肉鸽选路（机器人 17:59:59–18:00:23 因此在**战斗中**反复按 1/2/3 选路、
+        # 从不出牌也不结束回合）。真实选路画面走强青路径：
+        #   实机 17:59:16 选路图 cyan=0.408 arrow=0.957 → 100 分；bright/dim cyan≈0.54~0.58 arrow≈0.97 → 100。
+        # 弱青路径（仅剩叠了对白的 rogue_map_real：cyan=0.045 arrow=0.607、OCR 只有台词无战斗词）
+        # 必须同时满足：arrow>=0.60 且画面**没有任何战斗/信息面板证据**（手牌计数 NN/MM、技能/攻擊/回合/手牌、
+        # CTRL 倍速提示、End/撤退/戰利品/存檔/精英/pt 等信息面板词）—— 有则说明是战斗或面板，不是选路。
+        _battle_or_info_like = bool(re.search(r"\d{1,2}\s*/\s*\d{1,2}", text_corpus)) or any(
+            k in text_corpus for k in (
+                "技能", "攻擊", "攻击", "攻擎", "回合", "手牌", "CTRL", "End", "撤退", "戰利品", "战利品", "戴利品",
+                "存檔", "存档", "卡厄思资讯", "卡厄思資訊", "精英", "復仇", "复仇", "pt", "PT", "費用", "费用", "點數", "点数",
+            )
+        )
+        if _cyan_weak_pending and _arrow_max >= 0.60 and (not _battle_or_info_like) and cyan_ratio <= 0.20:
             score += 60.0
 
         # Vetoes
