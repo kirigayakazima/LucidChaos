@@ -698,6 +698,25 @@ class SceneRouter:
                 self.ctx.input.click_rel(0.825, 0.228, delay_after=1.0, label="【装备详情】点击关闭")
             return True
 
+        # -------------------------------------------------------------
+        # 「記憶加工」三选一强化界面（2026/12/19 21:16 实机卡死 10 轮）
+        #   顶部居中「記憶加工」+ 三张 記憶：贪婪 卡（0费 强化）+ 底部 ENTER【確認·免費】。
+        #   卡面文案「以攻擊卡牌進行全體攻擊3次時…」里的「進行」让 proceed_hits 命中 →
+        #   被当成「繼續進行」空按 ENTER 10 次。这里优先识别并按 1 号位 + ENTER 確認。
+        # -------------------------------------------------------------
+        try:
+            from .evaluators import is_memory_process_screen as _is_mem_proc
+            _mem_proc_hit = _is_mem_proc(text_corpus, ocr_targets or [])
+        except Exception:  # noqa: BLE001
+            _mem_proc_hit = False
+        if _mem_proc_hit:
+            self._record(state, "safety:memory_process_confirm")
+            logger.info("【記憶加工】检测到记忆强化三选一界面 -> 选 1 号位并 ENTER 確認（免费，无消耗）...")
+            self.ctx.input.tap_card(1, times=1, delay_after=0.4, label="【記憶加工】选1号位(键1)")
+            if not self.ctx.input.tap_action("confirm", delay_after=1.2, label="【記憶加工】ENTER確認"):
+                self.ctx.input.click_rel(0.845, 0.954, delay_after=1.2, label="【記憶加工】点击確認")
+            return True
+
         if proceed_hits or (
             any(k in text_corpus for k in ("探索度分數", "探索度分数", "暫時返回", "暂时返回"))
             and any(k in text_corpus for k in ("結算", "结算", "戰利品", "战利品", "利品"))

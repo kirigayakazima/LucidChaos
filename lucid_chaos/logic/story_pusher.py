@@ -866,6 +866,13 @@ class StoryPusher:
             logger.info("【卡牌複製完成】战斗中检测到双卡面展示弹窗 -> 按 ENTER 关闭推进（绝不出牌）...")
             self.ctx.input.tap_action("confirm", delay_after=1.1, label="【卡牌複製完成】ENTER关闭")
             return True
+        # 2026/12/19 21:16 实机：「記憶加工」记忆强化三选一（三张記憶：贪婪 0费 强化 + 底部 ENTER 免費）
+        #   被卡面「進行全體攻擊3次時」骗成战斗 100 分 → 盲出牌 10 轮。
+        if self.battle_mgr.is_memory_process_screen(raw_img, state):
+            logger.info("【記憶加工】战斗中检测到记忆强化三选一 -> 选 1 号位并 ENTER 確認（绝不出牌）...")
+            self.ctx.input.tap_card(1, times=1, delay_after=0.4, label="【記憶加工】选1号位(键1)")
+            self.ctx.input.tap_action("confirm", delay_after=1.2, label="【記憶加工】ENTER確認")
+            return True
 
         # 0a. 剧情对白演出浮层护栏（主人 2026/12/19，LV110 局实锤）：
         #     战斗中会插入剧情旁白演出（台词遮住手牌/EP，OCR 全读不到），

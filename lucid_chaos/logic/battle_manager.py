@@ -549,6 +549,21 @@ class BattleManager:
         except Exception:  # noqa: BLE001
             return False
 
+    @staticmethod
+    def is_memory_process_screen(raw_img: Optional[np.ndarray] = None, state: Optional[GameState] = None) -> bool:
+        """「記憶加工」记忆强化三选一界面——2026/12/19 21:16 实机卡死 10 轮。
+
+        卡面「以攻擊卡牌進行全體攻擊3次時…」让 eval_battle 打 100 分；底部「免費」被误认
+        「繼續進行」→ 空按 ENTER 10 次。判据见 evaluators.is_memory_process_screen。
+        """
+        if state is None:
+            return False
+        try:
+            from ..router.evaluators import is_memory_process_screen as _is_mem_proc
+            return bool(_is_mem_proc(" ".join(getattr(state, "raw_texts", None) or []), getattr(state, "targets", None) or []))
+        except Exception:  # noqa: BLE001
+            return False
+
     def inspect_auto_battle_status(self, raw_img: np.ndarray) -> str:
         """
         判断右上角【自动战斗(AUTO)】按钮的状态（区域 rx 0.855~0.905, ry 0.025~0.085）。
@@ -984,6 +999,12 @@ class BattleManager:
             # 2026/12/19 20:14 实机：卡牌復製完成双卡展示弹窗被误判战斗 100 分 → 盲出牌 10 轮
             logger.info("【卡牌複製完成】play_round 检测到双卡面展示弹窗 -> 按 ENTER 关闭推进（绝不出牌）...")
             self.ctx.input.tap_action("confirm", delay_after=1.1, label="【卡牌複製完成】ENTER关闭")
+            return True
+        if self.is_memory_process_screen(raw_img, state):
+            # 2026/12/19 21:16 实机：「記憶加工」记忆强化三选一被误判战斗 100 分 → 盲出牌 10 轮
+            logger.info("【記憶加工】play_round 检测到记忆强化三选一 -> 选 1 号位并 ENTER 確認（绝不出牌）...")
+            self.ctx.input.tap_card(1, times=1, delay_after=0.4, label="【記憶加工】选1号位(键1)")
+            self.ctx.input.tap_action("confirm", delay_after=1.2, label="【記憶加工】ENTER確認")
             return True
         # 单场战斗熔断：round_count 只在结算界面重置；若同一场战斗连续执行 >200 轮（正常 3-8 轮）
         # 说明画面卡在战斗态空转（既未胜也未败）→ 记录告警并停止智能出牌，交由看门狗/主人处理。

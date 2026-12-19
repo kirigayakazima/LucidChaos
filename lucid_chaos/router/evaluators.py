@@ -299,6 +299,39 @@ def is_copy_complete_popup(text_corpus: str, ocr_targets: Optional[list] = None)
     return True
 
 
+# =====================================================================
+# 「記憶加工」三选一界面（2026/12/19 21:16 实机卡死 10 轮）
+#   战后/事件触发的记忆强化：顶部居中「記憶加工」，三张 記憶：贪婪 卡（0费 强化），
+#   底部 F1 / ENTER【確認·免費】/ CAPS 查看內容。OCR 把卡面「以攻擊卡牌進行全體攻擊3次時…」
+#   当战斗文案 → eval_battle 100 分；同时底部「免費」被误认成「繼續進行」→ 空按 ENTER 10 次。
+#   处理：选 1 号位（免费强化，无消耗）+ ENTER 確認。
+# =====================================================================
+def is_memory_process_screen(text_corpus: str, ocr_targets: Optional[list] = None) -> bool:
+    corpus = text_corpus or ""
+    targets = list(ocr_targets or [])
+    if not corpus and targets:
+        corpus = " ".join((getattr(t, "text", "") or "") for t in targets)
+    compact = re.sub(r"\s+", "", corpus or "")
+    if not compact:
+        return False
+    if re.search(r"(?<!\d)\d{1,2}\s*/\s*10(?!\d)", corpus):
+        return False
+    # 标题：上方居中「記憶加工 / 记忆加工」（OCR 可能读成 記憶加王/記憶加功）
+    title_hit = any(
+        0.25 <= getattr(t, "center_rel", (0.5, 0.0))[0] <= 0.75
+        and getattr(t, "center_rel", (0.5, 0.0))[1] <= 0.30
+        and re.search(r"記[憶忆亿][加咖][工王功]|记忆加工", re.sub(r"\s+", "", getattr(t, "text", "") or ""))
+        for t in targets
+    )
+    if not title_hit and not re.search(r"記[憶忆亿][加咖][工王功]", compact):
+        return False
+    # 需要至少 2 张「記憶：xxx」卡面（排除单卡详情）
+    mem_cards = sum(1 for t in targets if re.search(r"記[憶忆亿][：:]", re.sub(r"\s+", "", getattr(t, "text", "") or "")))
+    if mem_cards >= 2:
+        return True
+    return compact.count("記憶／") + compact.count("記憶/") >= 2
+
+
 class SceneEvaluators:
     @classmethod
     def _get_template(cls, rel_path: str) -> Optional[np.ndarray]:
@@ -897,6 +930,12 @@ class SceneEvaluators:
         #   实测 ENTER 一次即关闭，回到战后结算奖励画面。
         if is_copy_complete_popup(text_corpus, ocr_targets):
             return 0.0, {"veto": "copy_complete_popup"}
+
+        # Veto（2026/12/19 21:16 实机卡死 10 轮）：「記憶加工」三选一强化界面。
+        #   卡面「以攻擊卡牌進行全體攻擊3次時…」被当战斗文案 → 100 分；底部「免費」被误认
+        #   「繼續進行」→ 空按 ENTER 10 次。
+        if is_memory_process_screen(text_corpus, ocr_targets):
+            return 0.0, {"veto": "memory_process_screen"}
 
         # Veto: 零号系统/卡厄思分支/大厅界面（背景科技台座边缘密度高，但包含零号系统/法典文字）
         if any(k in text_corpus for k in ["零號系統", "零号系统", "零號", "零号", "選擇法典", "选择法典", "法典紀錄", "備援協議", "卡厄思顯現", "卡厄思显现", "卡厄思", "方舟都市", "戰鬥員", "出擊"]):
