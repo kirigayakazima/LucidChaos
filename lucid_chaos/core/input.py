@@ -317,6 +317,29 @@ class InputController:
         self.send_key(vk, delay_after=delay_after, label=f"【按键】{slot_1based}号角色技能 (F{slot_1based})")
         return True
 
+    _MODIFIER_VKS = (win32con.VK_CONTROL, win32con.VK_SHIFT, win32con.VK_MENU)
+
+    def release_modifiers(self) -> None:
+        """向目标游戏窗口补发修饰键 WM_KEYUP，防止异常中断后目标窗口出现卡键。"""
+        if not self.window.is_valid:
+            return
+        hwnd = self.window.hwnd
+        try:
+            if not win32gui.IsWindow(hwnd):
+                return
+        except Exception:  # noqa: BLE001
+            return
+        for vk in self._MODIFIER_VKS:
+            try:
+                scan = win32api.MapVirtualKey(vk, 0)
+            except Exception:  # noqa: BLE001
+                scan = 0
+            up = 1 | (scan << 16) | (1 << 30) | (1 << 31)
+            try:
+                win32gui.PostMessage(hwnd, win32con.WM_KEYUP, vk, up)
+            except Exception:  # noqa: BLE001
+                pass
+
     def send_key(self, vk_code: int, delay_after: float = 0.1, hold_ms: int = 50, label: Optional[str] = None) -> bool:
         """
         发送一次按键（**投递到游戏窗口的消息队列，不抢前台、不动真实键盘/光标**）。
@@ -325,26 +348,48 @@ class InputController:
         不少程序（含部分 GLFW/Unity 版本）会校验扫描码，lParam=0 的写法可能被忽略。
         返回 True 表示消息成功投递。
         """
+        import logging
+        log = logging.getLogger("Input")
         self.last_action = f"send_key({vk_code}) {label or ''}".strip()
         if not self.window.is_valid:
             return False
         hwnd = self.window.hwnd
+        is_mod = vk_code in self._MODIFIER_VKS
+        if is_mod:
+            try:
+                if not win32gui.IsWindow(hwnd) or win32gui.IsIconic(hwnd):
+                    log.info(f"[修饰键跳过] hwnd={hwnd} vk={vk_code} label={label or ''} 窗口无效或已最小化")
+                    return False
+            except Exception:  # noqa: BLE001
+                return False
         try:
             scan = win32api.MapVirtualKey(vk_code, 0)
         except Exception:  # noqa: BLE001
             scan = 0
         down = 1 | (scan << 16)
         up = 1 | (scan << 16) | (1 << 30) | (1 << 31)
+        pressed = False
+        up_ok = False
         try:
             win32gui.PostMessage(hwnd, win32con.WM_KEYDOWN, vk_code, down)
+            pressed = True
             time.sleep(max(0.01, hold_ms / 1000.0))
-            win32gui.PostMessage(hwnd, win32con.WM_KEYUP, vk_code, up)
-            self._sleep_after(delay_after)
-            return True
         except Exception as e:
-            import logging
-            logging.getLogger("Input").error(
+            log.error(
                 f"后台按键发送被系统拦截 ({e})。"
                 f"这是因为游戏以管理员权限运行，请确保控制台同样以【管理员身份运行】！"
             )
             return False
+        finally:
+            if pressed:
+                try:
+                    win32gui.PostMessage(hwnd, win32con.WM_KEYUP, vk_code, up)
+                    up_ok = True
+                except Exception as e_up:  # noqa: BLE001
+                    log.error(f"后台抬键发送失败 (hwnd={hwnd} vk={vk_code}): {e_up}")
+            if is_mod:
+                log.info(
+                    f"[修饰键投递] hwnd={hwnd} vk={vk_code} pressed={pressed} up_ok={up_ok} label={label or ''}"
+                )
+        self._sleep_after(delay_after)
+        return up_ok

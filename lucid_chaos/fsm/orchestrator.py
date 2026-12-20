@@ -296,6 +296,11 @@ class ChaosOrchestrator:
 
     def stop(self):
         """Stop orchestrator and release overlay."""
+        try:
+            if getattr(self.ctx, "input", None) is not None:
+                self.ctx.input.release_modifiers()
+        except Exception:  # noqa: BLE001
+            pass
         self.ctx.stop()
 
     def step(self):
