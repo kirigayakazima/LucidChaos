@@ -674,6 +674,26 @@ def main(argv):
         failed += 1
         rows.append(("ep_left_hud_zoom_readback", "FAIL", "战斗中", f"exception: {_ep_exc}", "ok", "EP 补读/预算检查异常"))
 
+    # 2026/12/20 20:39 实机 P0：手牌 07/10，但卡面描述「+0/6」被当作手牌计数 → 00/10 → 整场只等待不出牌直到失败。
+    # 修：只信底部正中 (rx .38~.62, ry>=.93) 的 NN/MM，不再把卡面里的 N/M 数字当手牌数。
+    try:
+        from lucid_chaos.logic.battle_manager import BattleManager as _BMh
+        from types import SimpleNamespace as _SN
+        _vh = VisionService()
+        _bmh = _BMh(_SN(vision=_vh, input=_SN(DIGIT_PRESS_TIMES=2)))
+        _imh = imread_u(FIXTURES / "battle_hand_counter_plus06.png")  # 20:40 实机：手牌 07/10，画面有 +0/6
+        _sch, _hkh, _, _, _stath = _bmh._analyze_hand_cards(_SN(targets=[], raw_texts=[]), _imh, allow_enhance=True, log_steps=False)
+        if _hkh and _stath == "ok" and len(_sch) == 7:
+            rows.append(("hand_counter_bottom_not_card_text", "PASS", "战斗中", f"手牌数=7 status={_stath} title#4={_sch[3].get('title','')[:12]}", "ok",
+                         "卡面描述「+0/6」不再被误当手牌计数：旧逻辑读到 first==0 → dealing → 整场等待；现只信底部正中 07/10 → 7 张正常出牌"))
+        else:
+            failed += 1
+            rows.append(("hand_counter_bottom_not_card_text", "FAIL", "战斗中", f"known={_hkh} status={_stath} n={len(_sch)}", "ok",
+                         "底部手牌计数仍被卡面数字干扰"))
+    except Exception as _hc_e:
+        failed += 1
+        rows.append(("hand_counter_bottom_not_card_text", "FAIL", "战斗中", str(_hc_e), "ok", "手牌计数回归异常"))
+
     print("\n=== 离线回归夹具 ===")
     for name, verdict, route, label, status, note in rows:
         print(f"[{verdict}] {name}  <{status}>")

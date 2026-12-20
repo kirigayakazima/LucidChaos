@@ -76,6 +76,15 @@ class BattleManager:
 
         hand_count = None
         for t in hand_ocr:
+            # 2026/12/20 20:39 实机 P0（手牌 07/10 却整场 00/10 等待 30+ 轮直到失败）：
+            #   卡面描述里也有数字比 `+0/6`（叠层计数），旧代码对手牌带**任何** N/M 文本都信：
+            #   `+0/6` 命中「first==0 → 还在发牌」→ 直接 return "dealing" → 永远不出牌；
+            #   同理 `1/3` 等描述数字会被当「手牌数 = 1」→ 只出 1 张（19:23:23/19:23:37 的「手牌数=1」实为误读）。
+            #   真手牌计数只在**底部正中** (rx 0.38~0.62, ry>=0.93，即 07/10 那一行)。按位置过滤。
+            _rx = (int(0.18 * w) + t.center[0]) / float(w)
+            _ry = (int(0.70 * h) + t.center[1]) / float(h)
+            if not (0.38 <= _rx <= 0.62 and _ry >= 0.93):
+                continue
             m = re.search(r'(\d{1,2})\s*/\s*(\d{1,2})', t.text or "")
             if m:
                 first, second = int(m.group(1)), int(m.group(2))
