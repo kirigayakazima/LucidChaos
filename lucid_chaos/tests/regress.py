@@ -122,6 +122,10 @@ CASES = [
      "2026/12/20 18:28 实机卡死帧：战斗中已选中手牌等待确认（左 ENTER 使用卡牌 + CAPS 確認卡牌資訊 + ESC 取消選擇），"
      "OCR 把 HP 挤到 ry=.10、06/10 被裁没读到 -> 旧评分 BATTLE55/EQUIP45 分差10<15 → UNKNOWN 静默10分钟。"
      "补强：使用卡牌+确认/取消提示 → BATTLE 100，直接进入智能出牌确认释放该牌"),
+    ("equip_2choice_clean_capture", "equip_2choice_clean_capture.png", "获得装备分配", "【装备挑选】ENTER确认", "ok",
+     "2026/12/20 18:50 提权探针修好 capture.py 后的实机干净帧（装备二选一：墮落的王冠/符文圖樣之錘，含提煉/獨特卡牌平均費用）。"
+     "旧 PrintWindow 只分配客户区位图→整窗错位45px、顶部白标题栏、底部提煉/返回被裁→EQUIP75 错按确认卡死；"
+     "修后整窗位图+ClientToScreen 裁客户区，本夹具冻结干净画面＝获得装备分配并选中第1件按 ENTER 确认"),
     ("battle_ep_insufficient", "battle_ep_insufficient.png", "战斗中", "【战斗】取消選擇(ESC)", "ok",
      "**EP 不够时按了卡/技能**弹出的「自我意識點數不足」选择界面（真机截图）："
      "左侧 ENTER 使用卡牌 / ESC 取消選擇。脚本会卡在这个选择态 -> 现统一按 **ESC** 退出，"

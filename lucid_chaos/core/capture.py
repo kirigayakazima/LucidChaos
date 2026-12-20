@@ -47,19 +47,36 @@ class ScreenCapture:
             cw, ch = r - l, b - t
             if cw <= 0 or ch <= 0:
                 return None
+            # 2026/12/20 18:49 复现实锤：auto 保存帧顶部 46px 为纯白 236（标题栏「卡厄思梦境」+边框），
+            # 底部真实内容被裁 → 装备二选一页 OCR 少了「提煉/請選擇」被评 EQUIP75 走错确认键。
+            # PrintWindow(PW_RENDERFULLCONTENT) 返回的是**整窗**（1302x776，含标题栏），旧代码只分配客户区
+            # cw×ch 位图 → 错位 45px。改为按整窗外框分配位图，再用 ClientToScreen 动态偏移裁出客户区。
+            wl, wt, wr, wb = win32gui.GetWindowRect(hwnd)
+            ww, wh = max(1, wr - wl), max(1, wb - wt)
+            pt = win32gui.ClientToScreen(hwnd, (0, 0))
+            off_x, off_y = pt[0] - wl, pt[1] - wt
+            use_full = (ww >= cw and wh >= ch and 0 <= off_x and off_x + cw <= ww and 0 <= off_y and off_y + ch <= wh
+                        and (ww, wh) != (cw, ch))
+            bw, bh = (ww, wh) if use_full else (cw, ch)
             hwndDC = win32gui.GetWindowDC(hwnd)
             if not hwndDC:
                 return None
             mfcDC = win32ui.CreateDCFromHandle(hwndDC)
             saveDC = mfcDC.CreateCompatibleDC()
             bmp = win32ui.CreateBitmap()
-            bmp.CreateCompatibleBitmap(mfcDC, cw, ch)
+            bmp.CreateCompatibleBitmap(mfcDC, bw, bh)
             saveDC.SelectObject(bmp)
             ok = ctypes.windll.user32.PrintWindow(hwnd, saveDC.GetSafeHdc(), 2)
             if not ok:
                 return None
             bits = bmp.GetBitmapBits(True)
-            img = np.frombuffer(bits, dtype=np.uint8).reshape(ch, cw, 4)[:, :, :3]
+            raw = np.frombuffer(bits, dtype=np.uint8).reshape(bh, bw, 4)[:, :, :3]
+            if use_full:
+                img = raw[off_y:off_y + ch, off_x:off_x + cw]
+                if img.size == 0 or float(img.std()) < 1.0:
+                    img = raw[:ch, :cw]
+            else:
+                img = raw[:ch, :cw]
             if float(img.std()) < 1.0:
                 return None  # 全黑/纯色：渲染表面没拿到
             out = img.copy()
