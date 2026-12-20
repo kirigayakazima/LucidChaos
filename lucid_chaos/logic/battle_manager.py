@@ -317,6 +317,71 @@ class BattleManager:
                 costs[3] = val
         return costs
 
+    @staticmethod
+    def ep_budget_for_skills(ep: Optional[int]) -> int:
+        """技能预算：读到 EP 就用读数；读不到（None）时返回 0 —— 绝不再用 99 盲放 F 技能。"""
+        if ep is None:
+            return 0
+        try:
+            return max(0, int(ep))
+        except Exception:  # noqa: BLE001
+            return 0
+
+    @staticmethod
+    def should_try_hero_skill(ep_budget: Optional[int], cost: Optional[int],
+                              min_ep: Optional[int] = None) -> Tuple[bool, str]:
+        """是否允许对某号位按 F 技能。c=读到费用；c 未知用保守门槛 4 点；EP 未知 (None) 一律不按。"""
+        if ep_budget is None:
+            return False, "EP 未知 -> 不盲放"
+        need = cost if isinstance(cost, int) else (min_ep if isinstance(min_ep, int) else BattleManager.SKILL_MIN_EP)
+        if ep_budget < need:
+            return False, f"EP={ep_budget} < 需要 {need} -> 跳过"
+        return True, f"EP={ep_budget} >= 需要 {need}"
+
+    def read_left_hud_targets(self, raw_img: np.ndarray) -> list:
+        """2026/12/20 19:24 LV130 实机 P0：整屏 OCR 读不到左下「EP / 当前值」和 F1~F3 费用。
+
+        实机根因：EP 与数字是装饰字体（竖排「EP」下面是当前值，三个技能费用是带小数点阵的小字），
+        1280×720 整屏 OCR 只认出 `12`（其实是在 EP 上方）、`F2/F3` 标签，**EP 值 2 与费用 3/5/6 全部丢读**。
+        18:00 与 19:24 的 LV130 实机共 10 轮全部走「没读到 EP -> 技能不做预算限制，EP=99」→ 每轮盲按
+        F2/F1，19:24:15 F1 放空、事后才点 × 取消。整屏 OCR 已在下采样后的检测结果里没有这些小字。
+        提权实机裁图验证：把左侧 HUD 竖条 (rx 0~0.125, ry 0.66~0.97) 放大 2 倍、text_score/box_thresh=0.2
+        后 RapidOCR 能完整读出 `EP / 2 / 3 / 5 / 6`（三个技能费），battle_hand_row / battle_auto_off /
+        battle_live_1800_misroute 三张真机夹具均验证。返回的 target 已换算为整屏相对坐标，可直接喂给
+        parse_ep / parse_skill_costs。只在整屏读不到时才调用（多一次小图 OCR，约百毫秒）。
+        """
+        try:
+            h, w = raw_img.shape[:2]
+            x1, x2 = 0, int(0.125 * w)
+            y1, y2 = int(0.66 * h), int(0.97 * h)
+            strip = raw_img[y1:y2, x1:x2]
+            if strip is None or strip.size == 0:
+                return []
+            scale = 2.0
+            zoom = cv2.resize(strip, None, fx=scale, fy=scale, interpolation=cv2.INTER_CUBIC)
+            ocr = self.ctx.vision.locate_all_texts(
+                zoom, min_score=0.2, ocr_kwargs={"text_score": 0.2, "box_thresh": 0.2}
+            ) or []
+            out = []
+            for t in ocr:
+                txt = (getattr(t, "text", "") or "").strip()
+                if not txt:
+                    continue
+                cx = x1 + t.center[0] / scale
+                cy = y1 + t.center[1] / scale
+                bbox = getattr(t, "bbox", (0, 0, 1, 1))
+                from ..core.vision_service import VisionTarget
+                out.append(VisionTarget(
+                    text=txt, confidence=float(getattr(t, "confidence", 0.0) or 0.0),
+                    bbox=(int(x1 + bbox[0] / scale), int(y1 + bbox[1] / scale),
+                          max(1, int(bbox[2] / scale)), max(1, int(bbox[3] / scale))),
+                    center=(int(cx), int(cy)), center_rel=(cx / float(w), cy / float(h)),
+                    source="ocr_left_hud_x2",
+                ))
+            return out
+        except Exception:  # noqa: BLE001
+            return []
+
     def detect_zero_cost_cards(self, img_bgr: np.ndarray, card_positions: list) -> list:
         """
         识别"**0 费**"的手牌，返回它们的编号列表（1-based）。
@@ -1160,12 +1225,26 @@ class BattleManager:
         # 主人 2026/10/6：EP 不够时按卡/技能会弹出「自我意識點數不足」并卡死，
         # 所以这里先算清预算：技能/卡牌只在**买得起**时才按。
         # -------------------------------------------------------------
-        ep = self.parse_ep(getattr(state, "targets", None))
-        skill_costs = self.parse_skill_costs(getattr(state, "targets", None))
+        _ep_targets = getattr(state, "targets", None)
+        ep = self.parse_ep(_ep_targets)
+        skill_costs = self.parse_skill_costs(_ep_targets)
+        # 2026/12/20 LV130 实机：整屏 OCR 读不到装饰字体的 EP 当前值 / F1~F3 费用。
+        # 仅在这两项缺失时补一次「左侧 HUD 条 2x 放大 OCR」（提权实机裁图实证可读 EP 2 / 费 3,5,6）。
+        if ep is None or len(skill_costs) < 3:
+            _zoom_targets = self.read_left_hud_targets(raw_img)
+            _ep_zoom = self.parse_ep(_zoom_targets)
+            _costs_zoom = self.parse_skill_costs(_zoom_targets)
+            if _ep_zoom is not None:
+                ep = _ep_zoom
+            if _costs_zoom:
+                skill_costs = {**skill_costs, **_costs_zoom}
+            if _ep_zoom is not None or _costs_zoom:
+                logger.info(f"【智能出牌】左侧HUD 2x放大OCR补读: EP={_ep_zoom} 费用={_costs_zoom}")
         if ep is None:
-            ep_budget = 99          # 读不到 EP 时不在技能上做限制，交给"试探 + ESC 自救"兜住
-            logger.info("【智能出牌】没读到 EP（自我意識點數）-> 技能不做预算限制，"
-                        "改由『试探出牌 + 点数不足时 ESC 收手』兜底")
+            # 2026/12/20 P0：旧逻辑 EP 读不到时按 99 放行 → 19:23:29~19:24:02 连续 5 轮在 EP 明显不足时盲按 F2/F1，
+            # F1 放空只能事后点 × 取消（19:24:16）。读不到点数时**不盲放 F 技能**，只打手牌（卡牌行动值另有试探）。
+            ep_budget = self.ep_budget_for_skills(ep)
+            logger.warning("【智能出牌】没读到 EP（自我意識點數，含2x补读）-> 本轮**不按 F 技能**（不盲放），只按手牌试探出牌")
         else:
             ep_budget = ep
             logger.info(f"【智能出牌】当前 EP（自我意識點數）= {ep}；技能费用读取: {skill_costs or '未读到(用保守门槛)'}")
@@ -1205,9 +1284,9 @@ class BattleManager:
                 if match:
                     slot_num, cx_rel, cy_rel = match
                     need = skill_costs.get(slot_num, self.SKILL_MIN_EP)
-                    if ep_budget < need:
-                        logger.info(f"【战斗技能】{slot_num} 号位技能需要 {need} 点，剩余 EP={ep_budget} -> "
-                                    f"**跳过不按**（避免弹出「自我意識點數不足」卡死）")
+                    _ok_skill, _why = self.should_try_hero_skill(ep if ep is not None else None, skill_costs.get(slot_num))
+                    if not _ok_skill:
+                        logger.info(f"【战斗技能】{slot_num} 号位技能 ({_why}) -> **跳过不按**（避免空放/点数不足卡死）")
                         continue
                     logger.info(f"【战斗技能】触发 {slot_num} 号位角色技能（键盘优先：F{slot_num}，"
                                 f"需 {need} 点，剩余 EP={ep_budget}，按 1->2->3 轮转）...")

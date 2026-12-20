@@ -595,6 +595,78 @@ def main(argv):
     else:
         failed += 1
         rows.append(("input_drag_rel_delay_after", "FAIL", "InputController.drag_rel", str(drag_sig), "ok", "drag_rel 缺少 delay_after 参数"))
+    # =================================================================
+    # 2026/12/20 19:24 LV130 实机 P0：EP/F 技能费用整屏 OCR 读不到 → 旧代码「EP=99 不设预算」每轮盲按 F2/F1；
+    # 19:24:15 F1 放空、19:24:16 才点 × 取消；19:23:29~19:24:02 连续 5 轮没读到 EP 仍盲按。
+    # 修：左侧 HUD 条 (rx0~.125, ry.66~.97) 放大 2x + text_score/box_thresh=.2 补读 EP/费用；读不到 EP 时不再盲放 F。
+    # =================================================================
+    try:
+        from lucid_chaos.logic.battle_manager import BattleManager
+        bm_ep = BattleManager(StubCtx(vision, None))
+        _ep_fix = {
+            "battle_hand_row.png": (2, {1: 2, 2: 4, 3: 6}),         # 真机截图：EP 2，F1=2 F2=4 F3=6
+            "battle_auto_off.png": (5, {1: 4, 2: 4, 3: 2}),          # 真机截图：EP 5，费 4/4/2
+            "battle_live_1800_misroute.png": (2, {1: 3, 2: 5, 3: 6}),  # 18:00 LV130 真机：EP 2，费 3/5/6
+        }
+        _ep_fail = []
+        for _fn, (_want_ep, _want_costs) in _ep_fix.items():
+            _im = imread_u(FIXTURES / _fn)
+            _ts = bm_ep.read_left_hud_targets(_im)
+            _ge = BattleManager.parse_ep(_ts)
+            _gc = BattleManager.parse_skill_costs(_ts)
+            if _ge != _want_ep or _gc != _want_costs:
+                _ep_fail.append(f"{_fn}: EP={_ge}/{_want_ep} costs={_gc}/{_want_costs}")
+        if not _ep_fail:
+            rows.append(("ep_left_hud_zoom_readback", "PASS", "战斗中", "left-HUD 2x OCR: EP 2/5/2 + 费用", "ok",
+                         "整屏 OCR 丢读的 EP/F 费用由左侧 HUD 条 2x 放大 OCR 补读（3 张真机图验证 EP 与三技能费用全中）"))
+        else:
+            failed += 1
+            rows.append(("ep_left_hud_zoom_readback", "FAIL", "战斗中", "; ".join(_ep_fail), "ok",
+                         "左侧 HUD 2x 补读未达预期"))
+
+        # EP 未知 -> 技能预算必须为 0（绝不 99）；EP 不足 -> 不按；EP 足够且费用已知 -> 按；费用未知用保守门槛 4
+        _checks = {
+            "ep_none_budget_zero": BattleManager.ep_budget_for_skills(None) == 0,
+            "ep_zero_budget_zero": BattleManager.ep_budget_for_skills(0) == 0,
+            "ep_two_budget_two": BattleManager.ep_budget_for_skills(2) == 2,
+            "skill_no_ep_never": BattleManager.should_try_hero_skill(None, 4)[0] is False,
+            "skill_ep2_cost4_skip": BattleManager.should_try_hero_skill(2, 4)[0] is False,
+            "skill_ep2_cost2_ok": BattleManager.should_try_hero_skill(2, 2)[0] is True,
+            "skill_unknown_cost_default4": BattleManager.should_try_hero_skill(3, None)[0] is False,
+            "skill_unknown_cost_ep4_ok": BattleManager.should_try_hero_skill(4, None)[0] is True,
+        }
+        _bad = [k for k, v in _checks.items() if not v]
+        if not _bad:
+            rows.append(("skill_budget_no_ep_no_blind_F", "PASS", "战斗中", "EP未知→不按F | EP2+费4→跳过 | EP2+费2→按", "ok",
+                         "旧 bug：EP 读不到时预算 99 → 每轮盲按 F2/F1 空放；现 EP 未知一律不按，费用已知按真实门控"))
+        else:
+            failed += 1
+            rows.append(("skill_budget_no_ep_no_blind_F", "FAIL", "战斗中", ",".join(_bad), "ok", "EP/费用技能预算门控未按预期"))
+
+        # 真实运行路径：LV130 18:00 实机帧 (EP 2 / F1=3,F2=5,F3=6) 走 play_round，不得盲按 F 技能
+        _im_b = imread_u(FIXTURES / "battle_live_1800_misroute.png")
+        _ctx_b = StubCtx(vision, _im_b)
+        _ctx_b.overlay = None
+        _bm_b = BattleManager(_ctx_b)
+        _st_b = observer.observe(_im_b)
+        try:
+            _bm_b.play_round(_st_b, raw_img=_im_b, force_manual=True, allow_enhance=True)
+        except Exception as _pe:
+            _st_b.raw_texts = list(_st_b.raw_texts or []) + [f"play_round_exc:{_pe}"]
+        _calls_b = list(_ctx_b.input.calls)
+        _f_calls = [c for c in _calls_b if c[0] == "tap_hero_skill"]
+        _has_ep_log = any("EP（自我意識點數）= 2" in str(x) for x in [_st_b.raw_texts])
+        if (not _f_calls) and any(c[0] == "tap_card" for c in _calls_b):
+            rows.append(("play_round_ep2_skips_costly_skills", "PASS", "战斗中", f"F调用=0 | {_calls_b[:3]}", "ok",
+                         "LV130 18:00 真机帧 EP=2<费用3/5/6 → play_round 不盲按 F，直接进入手牌试探出牌"))
+        else:
+            failed += 1
+            rows.append(("play_round_ep2_skips_costly_skills", "FAIL", "战斗中", f"F调用={_f_calls} calls={_calls_b[:6]}", "ok",
+                         "EP 2 不够时 play_round 仍盲按了 F 技能或没出牌"))
+    except Exception as _ep_exc:
+        failed += 1
+        rows.append(("ep_left_hud_zoom_readback", "FAIL", "战斗中", f"exception: {_ep_exc}", "ok", "EP 补读/预算检查异常"))
+
     print("\n=== 离线回归夹具 ===")
     for name, verdict, route, label, status, note in rows:
         print(f"[{verdict}] {name}  <{status}>")
