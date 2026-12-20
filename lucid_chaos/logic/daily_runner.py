@@ -25,6 +25,15 @@ from .battle_manager import BattleManager
 
 logger = logging.getLogger("DailyRunner")
 
+
+def _strip_brand_title(text: str) -> str:
+    """剔除窗口标题/品牌词，避免「卡厄思梦境」里的「卡厄思」被当成大厅菜单项。"""
+    out = text or ""
+    for brand in ("卡厄思梦境", "卡厄思夢境", "卡厄思梦镜", "卡厄思夢镜"):
+        out = out.replace(brand, " ")
+    return out
+
+
 # 清体力副本分类配置（SettingsInterface、DailyTaskRunner 与 MaterialFarmRunner 共用同一份真实数据源）
 SIM_CATEGORIES: Dict[str, Dict[str, Any]] = {
     "memory": {
@@ -339,10 +348,12 @@ def classify_outer_scene(corpus: str, targets=(), game_state=None) -> str:
         )
     ):
         return "DAILY_DISASTER_POPUP"
-    if "方舟都市" in text and any(k in text for k in ("卡厄思", "模擬", "模凝", "救援", "故事")):
-        return "DAILY_LOBBY"
+    # 2026/12/20：窗口标题品牌词「卡厄思梦境」含「卡厄思」，必须先剔除，否则方舟都市总览
+    # （也有「方舟都市」）会被误判成大厅。先判方舟都市主城，再判大厅。
     if "方舟都市" in text and sum(1 for k in ("市中心", "渡假區", "學院", "行政區域") if k in text) >= 2:
         return "DAILY_ARK_CITY"
+    if "方舟都市" in text and any(k in _strip_brand_title(text) for k in ("卡厄思", "模擬", "模凝", "救援", "故事")):
+        return "DAILY_LOBBY"
     if ("内用" in text or "內用" in text) and ("外带" in text or "外帶" in text):
         return "DAILY_CAFE_MENU"
     if "庭院咖啡" in text and not any(k in text for k in ("星光食堂", "政策室", "諾諾商店")):
@@ -561,7 +572,14 @@ class DailyTaskRunner:
 
     @staticmethod
     def _is_lobby(corpus: str) -> bool:
-        return "方舟都市" in corpus and any(k in corpus for k in ("卡厄思", "模擬", "模凝", "救援", "故事"))
+        # 2026/12/20 实机：窗口标题品牌「卡厄思梦境」里的「卡厄思」让方舟都市总览也满足旧判据 →
+        # 清体力阶段把方舟都市当大厅，空按快捷键 3 三十多轮（实测 11:39:37–11:40:21）。
+        # 先剔除品牌词，且方舟都市主城不算大厅。
+        if "方舟都市" not in corpus:
+            return False
+        if DailyTaskRunner._is_ark_city_hub(corpus):
+            return False
+        return any(k in _strip_brand_title(corpus) for k in ("卡厄思", "模擬", "模凝", "救援", "故事"))
 
     @staticmethod
     def _is_ark_city_hub(corpus: str) -> bool:
