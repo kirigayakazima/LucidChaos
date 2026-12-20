@@ -135,6 +135,13 @@ CASES = [
      "[ESC 取消]/[ENTER 確認(橙)]，底层是『請選擇1張欲復製的卡牌』列表。OCR 的『復製』不在 is_copy_card 词表 → 被当触发灵光选牌handler，"
      "每轮先点卡面(把弹窗点掉)再 ENTER → 弹窗反复重开 → 卡死守卫升4安全停止。新增 router 通用分支：先于路由/先于『記憶上限』"
      "只按 ENTER 確認（不点卡面/不ESC）。行情景真实超上限仍走原 memory_cap 分支"),
+    ("epiphany_hero_variant_jiguo", "epiphany_hero_variant_jiguo.png", "灵光一闪选人", "【灵光一闪】确认战斗员(ENTER)", "ok",
+     "2026/12/20 20:08–20:09 实机卡死(卡死守卫升4安全停止)：三选一灵光一闪选战斗员界面，底部提示被OCR读成"
+     "「選摆欲得 【靈光一】的戟闺」→ 三组关键词：欲得✓ 灵光一✓ 「戟闺」不在旧战斗员词表 → L1未锁定；"
+     "打分池 局内互动事件95 压过 灵光一闪选人85 → 按事件选项连点/按键全无效 → 同一画面10轮安全停止。"
+     "修：选人词表补「戟闺/戟閨/戟罔/戟闰」OCR变体 → L1锁定选人，按1+ENTER"),
+    ("epiphany_hero_variant_xuancheng", "epiphany_hero_variant_xuancheng.png", "灵光一闪选人", "【灵光一闪】确认战斗员(ENTER)", "ok",
+     "同上系列 20:09:12 停止帧：OCR「選撑欲得 【靈光一】的戟闺」→ 修复后 L1 灵光一闪选人，按1+ENTER（不再被局内互动事件截胡）"),
     ("battle_ep_insufficient", "battle_ep_insufficient.png", "战斗中", "【战斗】取消選擇(ESC)", "ok",
      "**EP 不够时按了卡/技能**弹出的「自我意識點數不足」选择界面（真机截图）："
      "左侧 ENTER 使用卡牌 / ESC 取消選擇。脚本会卡在这个选择态 -> 现统一按 **ESC** 退出，"
