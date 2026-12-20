@@ -1,8 +1,8 @@
 {
-  "mode": "daily",
+  "mode": "galaxy_disaster",
   "run_control": {
     "run_mode": "single",
-    "max_runs": 20,
+    "max_runs": 1,
     "_note": "run_mode: 'single'=非循环模式(打完1局自动退出), 'loop'=循环模式(达到 max_runs 局上限后退出，0=不限)"
   },
   "overlay": {
