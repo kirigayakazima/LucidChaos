@@ -312,6 +312,23 @@ class SceneRouter:
                 self.ctx.input.send_key(KEYS["F1"], delay_after=1.0, label="【记忆上限】跳过(F1)")
             return True
 
+        # 2026/12/20 19:12 实机 P0（卡死守卫升4安全停止）：这是「复制带神之灵光一闪的卡牌」的确认弹窗，不是上限拦截：
+        #   画面:「復製被赋予神之靈光一閃的卡牌時，模糊的記憶將增加20pt。光之劍路是否要進行卡牌的復製？」
+        #   按钮:[ESC 取消] [ENTER 確認(橙)]，底部记忆 80/150pt → 100/150pt（仍在上限内）。
+        #   底层是「請選擇1張欲複製的卡牌。」列表，OCR 把「複製」读成「復製」→ 旧 is_copy_card 关键词全落空 →
+        #   被当「触发灵光一闪选牌」handler：每轮先点卡面（把弹窗点掉/重选）再 ENTER → 弹窗反复重开 → 卡死。
+        #   正确动作：只按 ENTER 確認（绝不点卡面/取消）。若真超上限，上面的 memory_cap 分支已先拦截。
+        _god_copy_add = any(w in text_corpus for w in ("模糊的記憶將增加", "模糊的记忆将增加", "模糊的記憶将增加", "模糊的记忆將增加"))
+        _god_copy_ask = any(w in text_corpus for w in ("是否要進行卡牌的復製", "是否要进行卡牌的复制", "是否要進行卡牌的複製",
+                                                       "是否要进行卡牌的復製", "是否要進行卡牌", "是否要进行卡牌"))
+        if _god_copy_add and _god_copy_ask and any(w in text_corpus for w in ("復製", "複製", "复制", "复制", "復制")) \
+                and any(w in text_corpus for w in ("取消", "確認", "确认", "ENTER")):
+            logger.info("【神闪卡复制确认】检测到「是否要進行卡牌的復製？」确认弹窗（模糊的记忆将增加 20pt，仍在上限内）-> 按 ENTER 確認复制（不点卡面防取消）...")
+            self._record(state, "safety:god_card_copy_confirm")
+            if not self.ctx.input.tap_action("confirm", delay_after=1.2, label="【神闪卡复制】ENTER確認"):
+                self.ctx.input.click_rel(0.66, 0.69, delay_after=1.2, label="【神闪卡复制】点击確認")
+            return True
+
         # 卡厄思資訊 / 關卡資訊 / 撤退二次确认浮层（含 撤退 / 確定要撤退嗎？ / 撤退後無法繼續）：绝不点撤退或確認，立即点取消/ESC 关闭返回局内
         is_retreat_confirm = any(w in text_corpus for w in [
             "確定要撤退", "确定要撤退", "定要撤退", "撤退後無法", "撤退后无法", "撤退俊无法", "無法繼續進行之前", "无法继续进行之前"
