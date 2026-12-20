@@ -6,9 +6,9 @@ datas = [
     ('lucid_chaos/config.json', 'lucid_chaos'),
     ('lucid_chaos/rl/weights', 'lucid_chaos/rl/weights'),
     ('lucid_chaos/vision/weights', 'lucid_chaos/vision/weights'),
-    # 冻结态 advisor 优先加载 data/rl_macro_v4.npz (A/B 最优档); data 目录整体 135MB 不进包, 只带 v4
-    ('lucid_chaos/data/rl_macro_v4.npz', 'lucid_chaos/data'),
-    ('lucid_chaos/data/rl_macro_v4.json', 'lucid_chaos/data'),
+    # 冻结态 advisor 优先加载 data/rl_macro_v4.npz (A/B 最优档); 从纳入版本控制的 rl/weights 映射至 data 目录
+    ('lucid_chaos/rl/weights/rl_macro_v4.npz', 'lucid_chaos/data'),
+    ('lucid_chaos/rl/weights/rl_macro_v4.json', 'lucid_chaos/data'),
 ]
 binaries = []
 hiddenimports = [
@@ -33,12 +33,16 @@ hiddenimports = [
     'lucid_chaos.core.keys',
     'lucid_chaos.core.template_bank',
     'lucid_chaos.core.frame',
+    'lucid_chaos.core.hud_state',
+    'lucid_chaos.core.perf_tracker',
     'lucid_chaos.core.stage_detector',
     'lucid_chaos.core.log_rotator',
     'lucid_chaos.core.sample_logger',
     'lucid_chaos.core.knowledge_collector',
     'lucid_chaos.core.fixture_collector',
     'lucid_chaos.logic',
+    'lucid_chaos.logic.action_runner',
+    'lucid_chaos.logic.archive_manager',
     'lucid_chaos.logic.node_engine',
     'lucid_chaos.logic.battle_manager',
     'lucid_chaos.logic.combat_planner',
@@ -50,7 +54,12 @@ hiddenimports = [
     'lucid_chaos.logic.hyperspace_runner',
     'lucid_chaos.logic.material_farm_runner',
     'lucid_chaos.logic.economy_planner',
+    'lucid_chaos.logic.escape_manager',
+    'lucid_chaos.logic.fsm',
+    'lucid_chaos.logic.reroll_manager',
     'lucid_chaos.logic.roster_db',
+    'lucid_chaos.logic.states',
+    'lucid_chaos.logic.watchdog',
     'lucid_chaos.logic.full_map_dag',
     'lucid_chaos.rl',
     'lucid_chaos.rl.run_state',

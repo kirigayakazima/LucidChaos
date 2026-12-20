@@ -8,12 +8,17 @@ import shutil
 import subprocess
 from pathlib import Path
 
-VERSION = "v0.2.6"
+VERSION = "v0.2.7"
 PROJECT_ROOT = Path(__file__).resolve().parent
 
 def build():
     print(f"=== Building LucidChaos {VERSION} Portable Release ===")
     os.chdir(PROJECT_ROOT)
+
+    # 0. Clean stale build/dist artifacts so previous release files don't accumulate
+    for old_dir in [PROJECT_ROOT / "build", PROJECT_ROOT / "dist" / "LucidChaos"]:
+        if old_dir.exists():
+            shutil.rmtree(old_dir, ignore_errors=True)
 
     # 1. Run PyInstaller
     cmd = [sys.executable, "-m", "PyInstaller", "LucidChaos.spec", "--noconfirm"]

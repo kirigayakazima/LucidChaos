@@ -371,6 +371,29 @@ class SettingsInterface(ScrollArea):
         # 3. 战斗与 BOSS 规则
         group_battle = SettingCardGroup("战斗与主线策略", self.scroll_widget)
 
+        # 常规战斗出牌策略
+        card_battle_act = SettingCard(
+            FIF.GAME,
+            "常规战斗出牌策略",
+            "战术智能接管按连携优先级出牌（回AP→叠剑穗/凝聚→合体明灭剑），也可切换回游戏原生 AUTO",
+            group_battle,
+        )
+        self.combo_battle_act = ComboBox(card_battle_act)
+        self._battle_act_options = [
+            ("smart", "战术连携智能出牌 (LV130推荐)"),
+            ("native_auto", "游戏原生 AUTO 托管"),
+        ]
+        self.combo_battle_act.addItems([lbl for _, lbl in self._battle_act_options])
+        cur_b_act = str(self.config_data.get("main_story", {}).get("battle_action", "smart")).strip().lower()
+        b_act_keys = [k for k, _ in self._battle_act_options]
+        self.combo_battle_act.setCurrentIndex(b_act_keys.index(cur_b_act) if cur_b_act in b_act_keys else 0)
+        self.combo_battle_act.currentIndexChanged.connect(
+            lambda idx: self._set_cfg(["main_story", "battle_action"], self._battle_act_options[idx][0])
+        )
+        card_battle_act.hBoxLayout.addWidget(self.combo_battle_act, 0)
+        card_battle_act.hBoxLayout.addSpacing(16)
+        group_battle.addSettingCard(card_battle_act)
+
         # BOSS 行为
         card_boss = SettingCard(FIF.GAME, "首领战 (BOSS) 应对策略", "卡厄思梦境中首领战原生 AUTO 会被强制锁定，选择应对策略", group_battle)
         self.combo_boss = ComboBox(card_boss)
@@ -401,6 +424,31 @@ class SettingsInterface(ScrollArea):
 
         # 4. 卡厄思肉鸽策略配置（选路偏好 + 构筑预设）
         group_rogue = SettingCardGroup("卡厄思肉鸽策略配置", self.scroll_widget)
+
+        card_gd_lv = SettingCard(
+            FIF.SPEED_HIGH,
+            "银河系灾害目标难度",
+            "可锁定固定难度等级（如 LV.130 / LV.110），或自动挑战当前最高已解锁难度",
+            group_rogue,
+        )
+        self.combo_gd_lv = ComboBox(card_gd_lv)
+        self._gd_lv_options = [
+            (0, "自动最高已解锁难度"),
+            (130, "锁定 LV.130"),
+            (120, "锁定 LV.120"),
+            (110, "锁定 LV.110"),
+            (100, "锁定 LV.100"),
+        ]
+        self.combo_gd_lv.addItems([lbl for _, lbl in self._gd_lv_options])
+        cur_gd_lv = int((self.config_data.get("galaxy_disaster", {}) or {}).get("target_level", 130) or 0)
+        gd_lv_keys = [k for k, _ in self._gd_lv_options]
+        self.combo_gd_lv.setCurrentIndex(gd_lv_keys.index(cur_gd_lv) if cur_gd_lv in gd_lv_keys else 0)
+        self.combo_gd_lv.currentIndexChanged.connect(
+            lambda idx: self._set_cfg(["galaxy_disaster", "target_level"], self._gd_lv_options[idx][0])
+        )
+        card_gd_lv.hBoxLayout.addWidget(self.combo_gd_lv, 0)
+        card_gd_lv.hBoxLayout.addSpacing(16)
+        group_rogue.addSettingCard(card_gd_lv)
 
         card_rogue = SettingCard(
             FIF.FOLDER,

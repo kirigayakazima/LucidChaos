@@ -9,7 +9,7 @@
 
 ---
 
-## ✨ v0.2.1 核心亮点
+## ✨ v0.2.7 核心亮点
 
 - **🧠 AlphaChaos v5 全流程 7 阶段强化学习 + 单源状态机（`ChaosRunState`）**：
   - 构建模拟器与真机共享的单源状态机 `lucid_chaos/rl/run_state.py`，实时同步 3×3 装备阶位、三名角色记忆值（`X/140pt`）、金币、删牌/复制/灵光/神闪次数。
@@ -33,16 +33,16 @@
 
 - **底层后台捕获**：纯 Windows 原生 Win32 API (`win32gui`, `win32ui`, `ctypes`, GDI `PrintWindow` / `BitBlt`)，毫秒级后台位图流，不干扰前台工作。
 - **底层后台输入**：纯 Win32 `PostMessage` / `SendMessage` 后台键鼠驱动，严格贴合游戏官方快捷键（`M` 小地图、`F1/F2/F3` 交互、数字键选牌、`ENTER` 确认、`E` 回合结束、`SPACE` 对白、`ESC` 取消）。
-- **多模态视觉引擎**：轻量级 `RapidOCR (ONNXRuntime)` + `OpenCV` 原生 HSV 颜色通道与晶格拓扑检测，配合实时透明悬浮锚框蒙版（Screen Overlay）。
-- **场景路由与容错**：自研轻量 FSM + 场景池动态打分 (`ScenePoolClassifier`) + L1 组合文字锁定 + `ActionLadder` 递进容错 + `StuckGuard` 四级卡死自救守卫。
-- **离线回归验证体系**：内置 **36 项离线回归与单元自检用例**，改完代码无需开游戏即可秒级全量回归自检。
+- **多模态视觉引擎**：纯 ONNX `YOLO11n` 双路视觉（14 类场景分类 + 8 类 UI 检测框，含整帧指纹缓存）+ 轻量级 `RapidOCR (ONNXRuntime)` + `OpenCV` 原生 HSV/拓扑检测，配合 `PrintWindow` 抗遮挡后台截图与实时透明悬浮锚框蒙版（Screen Overlay）。
+- **场景路由与容错**：自研轻量 FSM + 场景池动态打分 (`ScenePoolClassifier`) + L1 组合文字锁定 + 战术连携智能出牌 (`CombatPlanner`) + `ActionLadder` 递进容错 + `StuckGuard` 四级卡死自救守卫。
+- **离线回归验证体系**：内置 **88 项实机帧离线回归与单元自检用例**，改完代码无需开游戏即可秒级全量回归自检。
 
 ---
 
 ## 🚀 快速开始
 
 ### 方式一：直接下载便携版 EXE（推荐）
-前往 [GitHub Releases](https://github.com/kirigayakazima/LucidChaos/releases) 下载最新版 `LucidChaos-v0.2.1-windows-x64.zip`，解压后直接双击 **`LucidChaos.exe`** 即可使用（免装 Python 与 PyTorch，已内置 AlphaChaos v5 纯 NumPy 权重与完整监控看板）。
+前往 [GitHub Releases](https://github.com/kirigayakazima/LucidChaos/releases) 下载最新版 `LucidChaos-v0.2.7-windows-x64.zip`，解压后直接双击 **`LucidChaos.exe`** 即可使用（免装 Python 与 PyTorch，已内置纯 ONNX YOLO11n 双模型、AlphaChaos 纯 NumPy 权重与完整监控看板）。
 
 ### 方式二：源码运行
 确保已安装 Python 3.10+：
