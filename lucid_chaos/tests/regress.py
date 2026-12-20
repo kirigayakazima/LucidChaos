@@ -118,6 +118,10 @@ CASES = [
     ("battle_hand_row", "battle_hand_row.png", "战斗中", "【战斗】", "ok",
      "战斗界面（真机截图）：曾被'局内互动事件(65)'抢走路由 -> 把手牌当事件框逐个点。"
      "现用形状判据：底部手牌边缘密度 12.04%（其它夹具 <=4.93%）"),
+    ("battle_hand_confirm_prompt", "battle_hand_confirm_prompt.png", "战斗中", "【战斗】", "ok",
+     "2026/12/20 18:28 实机卡死帧：战斗中已选中手牌等待确认（左 ENTER 使用卡牌 + CAPS 確認卡牌資訊 + ESC 取消選擇），"
+     "OCR 把 HP 挤到 ry=.10、06/10 被裁没读到 -> 旧评分 BATTLE55/EQUIP45 分差10<15 → UNKNOWN 静默10分钟。"
+     "补强：使用卡牌+确认/取消提示 → BATTLE 100，直接进入智能出牌确认释放该牌"),
     ("battle_ep_insufficient", "battle_ep_insufficient.png", "战斗中", "【战斗】取消選擇(ESC)", "ok",
      "**EP 不够时按了卡/技能**弹出的「自我意識點數不足」选择界面（真机截图）："
      "左侧 ENTER 使用卡牌 / ESC 取消選擇。脚本会卡在这个选择态 -> 现统一按 **ESC** 退出，"

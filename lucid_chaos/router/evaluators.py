@@ -789,6 +789,21 @@ class SceneEvaluators:
         if hand_edge >= 0.08:
             score += 55.0
 
+        # 2026/12/20 18:28 实机 P0：战斗中已选中一张手牌、等待目标/确认的状态
+        # （左下提示 ENTER 使用卡牌 / CAPS 確認卡牌資訊（OCR 常读成「确懿卡牌讯」）/ ESC 取消選擇）。
+        # 该帧 OCR 把 HP 推到 ry=0.10、底部 06/10 没读到，只剩 hand_edge 的 55 分，
+        # 与 EQUIP_ASSIGN(45) 分差 10<15 → UNKNOWN 静默 10 分钟（18:18–18:29）。
+        # 「ENTER 使用卡牌」+ 取消/卡牌资讯提示是战斗选牌确认态专属的强证据（其它界面不会同时出现）。
+        _use_card_hint = any(k in text_corpus for k in ("使用卡牌", "使用卡", "使用牌"))
+        _cancel_or_info_hint = any(k in text_corpus for k in (
+            "取消選", "取消选", "取消择", "確認卡牌", "确认卡牌", "確認卡友", "确认卡友",
+            "確懿卡牌", "确懿卡牌", "确认卡牌讯", "確認卡牌訊", "確認卡牌資", "確認卡牌资",
+        ))
+        det['use_card_hint'] = bool(_use_card_hint)
+        if _use_card_hint and _cancel_or_info_hint:
+            score += 60.0
+            det['hand_confirm_prompt'] = True
+
         # Feature 0b（形状）：Boss 血条 —— 顶部窄带里的红/粉色横向长条。
         # 实测该带占比 9.72%，其它界面最高 4.98%。
         boss_pink = hsv_ratio_multi(img_bgr, (
