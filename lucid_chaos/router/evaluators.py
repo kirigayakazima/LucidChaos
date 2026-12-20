@@ -789,6 +789,27 @@ class SceneEvaluators:
         if hand_edge >= 0.08:
             score += 55.0
 
+        # 2026/12/20 18:58 实机 P0（修复 capture 后暴露）：局内互动事件选项画面（对白 + 底部两块宽选项框
+        # 「[巧手] 撿起聖物砸出 / 收拾周圍後離開 / 獲得隨機稀有~傳說裝備」+ 场景里 F1/F2/F3 搜索气泡）。
+        # 它沿用探索 HUD（左上 HP 2316/2316 ry=.04 → +50）且底部选项框把 hand_edge 顶到 .099 → +55
+        # → BATTLE 100 与 局内互动事件 100 打平(分差0) → UNKNOWN 静默 25 分钟。没有 EP/回合文字、
+        # 没有 NN/10 手牌计数、也没有「使用卡牌/結束這回合」；底部是带 離開/收拾/獲得隨機 文案的选项框。
+        # 这不是战斗，硬否决交给事件选择器按 1/2/3/点选项。
+        _battle_hud_text = any(k in text_corpus for k in (
+            "回合", "結束這回合", "结束这回合", "可用的卡牌", "在手牌中", "連鎖結晶", "连锁结晶",
+            "使用卡牌", "結束回合", "结束回合",
+        ))
+        _has_deck_counter = bool(re.search(r"\d+\s*/\s*10(?!\d)", text_corpus))
+        _event_opt_kws = ("離開", "离开", "收拾", "撤出", "褪出", "退出", "獲得隨機", "获得随机", "獲得随機",
+                          "成功時", "成功时", "巧手", "失敗時", "失败时")
+        _event_opt_targets = [t for t in (ocr_targets or [])
+                              if 0.65 <= getattr(t, "center_rel", (0.5, 0.0))[1] <= 0.95
+                              and any(k in (getattr(t, "text", "") or "") for k in _event_opt_kws)]
+        det['event_option_targets'] = len(_event_opt_targets)
+        if (not _battle_hud_text) and (not _has_deck_counter) and _event_opt_targets:
+            return 0.0, {"veto": "explore_event_choice_overlay", "event_options": len(_event_opt_targets),
+                         "hand_edge": round(hand_edge, 4)}
+
         # 2026/12/20 18:28 实机 P0：战斗中已选中一张手牌、等待目标/确认的状态
         # （左下提示 ENTER 使用卡牌 / CAPS 確認卡牌資訊（OCR 常读成「确懿卡牌讯」）/ ESC 取消選擇）。
         # 该帧 OCR 把 HP 推到 ry=0.10、底部 06/10 没读到，只剩 hand_edge 的 55 分，
