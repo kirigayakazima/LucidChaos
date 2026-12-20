@@ -312,7 +312,11 @@ def is_sim_battle(targets, corpus: str, game_state=None) -> bool:
         "配置隊伍", "配置隧伍", "戰鬥訓練", "當日行程",
         "阿爾基亞", "潛力材料", "記憶碎片",
     )
-    if any(k in corpus for k in non_combat_markers):
+    # 2026/12/20 实机：窗口标题品牌「卡厄思梦境」永远带「卡厄思」→ 真实模拟战画面被当成非战斗 →
+    # 清体力阶段不调用 play_round、进入 _exit_to_lobby 狂按 ESC/返回/主页 三十多轮（17:05:54–17:07:07）。
+    # 先剔除品牌词再判标记。
+    corpus_wo_brand = _strip_brand_title(corpus)
+    if any(k in corpus_wo_brand for k in non_combat_markers):
         return False
     has_left_ep = any(
         (getattr(t, "text", "") or "").strip().upper() == "EP"
