@@ -329,6 +329,29 @@ class SceneRouter:
                 self.ctx.input.click_rel(0.66, 0.69, delay_after=1.2, label="【神闪卡复制】点击確認")
             return True
 
+        # 2026/12/21 19:11 实机 P0（卡死守卫升4安全停止）：局内事件选「[巧手] 撿起聖物」后弹出「奖励无法获得，将以替代物发放」确认框：
+        #   画面:「無法獲得的獎勵將以其他物品代替發放。確定仍要選擇嗎？／無法獲得的獎勵：選擇1張卡牌觸發靈光一閃…／替代獎勵：信用點數120增加」
+        #   按钮:[ESC 取消] [ENTER 確認(橙)]，浮层压暗了底层事件选项框。
+        #   OCR 读不到「確認」按钮文字，而底层 [巧手] 选项仍在 ry≥0.65 → get_event_choices 以为还是原事件，连点/按1 共10轮全部点在浮层上无效。
+        #   正确动作：在路由/事件处理之前捕获该确认框，直接按 ENTER 確認接受替代奖励，继续推进事件。
+        _reward_replaced_notice = any(w in text_corpus for w in (
+            "代替發放", "代替发放", "替代獎勵", "替代奖励", "替代樊", "替代奖", "替代獎勵", "代替奖励", "代替獎勵",
+            "將以其他物品", "将以其他物品", "以其他物品代替", "其他物品代替", "無法獲得的獎勵", "无法获得的奖励",
+            "無法瘦得的樊", "无法获得奖励",
+        ))
+        _reward_replaced_ask = any(w in text_corpus for w in (
+            "確定仍要", "确定仍要", "仍要選擇", "仍要选择", "仍要暹撑", "仍要选", "仍要選", "确定仍", "確定仍",
+            "確定要選擇", "确定要选择",
+        ))
+        if _reward_replaced_notice and _reward_replaced_ask and any(
+            w in text_corpus for w in ("確認", "确认", "確定", "确定", "取消", "ENTER", "ESO", "ESC")
+        ):
+            logger.warning("【替代奖励确认】检测到「無法獲得的獎勵將以其他物品代替發放，確定仍要選擇嗎？」确认框 -> 按 ENTER 確認接受替代物（不点底层被压暗的事件框）...")
+            self._record(state, "safety:event_reward_replacement_confirm")
+            if not self.ctx.input.tap_action("confirm", delay_after=1.2, label="【替代奖励】ENTER確認"):
+                self.ctx.input.click_rel(0.660, 0.632, delay_after=1.2, label="【替代奖励】点击確認")
+            return True
+
         # 卡厄思資訊 / 關卡資訊 / 撤退二次确认浮层（含 撤退 / 確定要撤退嗎？ / 撤退後無法繼續）：绝不点撤退或確認，立即点取消/ESC 关闭返回局内
         is_retreat_confirm = any(w in text_corpus for w in [
             "確定要撤退", "确定要撤退", "定要撤退", "撤退後無法", "撤退后无法", "撤退俊无法", "無法繼續進行之前", "无法继续进行之前"
