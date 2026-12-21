@@ -401,7 +401,13 @@ def detect_treasure_chests(img_bgr: np.ndarray, min_score: float = 0.65) -> List
         return []
 
     hits = []
-    for s in (0.80, 0.90, 1.0, 1.10):
+    # 2026/12/21 18:43 实机 P0（宝物库卡死，卡死守卫振荡安全停止）：
+    #   1280x720 窗口级实拍里 3 个宝箱开剩正中间那只大的（头顶 F1 气泡），
+    #   箱体在画面里比旧模板大 → 旧尺度 (0.80/0.90/1.0/1.10) 最高只有 0.55 (<0.65) →
+    #   detect_treasure_chests 返回 [] → router 零点击静默 → 卡死守卫 A↔B 振荡安全停止。
+    #   实测该帧尺度 1.25~1.35 匹配分 0.65~0.78（峰值 1.30=0.777）；补齐大尺度后
+    #   同一帧检出正中间宝箱 (0.683, 0.556)，旧夹具 treasure_vault_f123 / chests.jpg 仍各检出 3 只。
+    for s in (0.80, 0.90, 1.0, 1.10, 1.20, 1.30, 1.40, 1.50):
         cw = int(tpl.shape[1] * scale * s)
         ch = int(tpl.shape[0] * scale * s)
         if roi.shape[0] < ch or roi.shape[1] < cw:
