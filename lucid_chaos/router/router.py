@@ -352,6 +352,25 @@ class SceneRouter:
                 self.ctx.input.click_rel(0.660, 0.632, delay_after=1.2, label="【替代奖励】点击確認")
             return True
 
+        # 2026/12/21 19:26 实机 P0（卡死守卫 A↔B 振荡安全停止）：本局删牌已达 max_auto_deletions=1，事件又给「請選擇1張欲移除的卡牌。」
+        #   截图中此前已按 F1 跳过 → 弹出「跳過後將無法獲得獎勵。確定要跳過嗎？」确认框（ESC 取消 / ENTER 確認(橙)）。
+        #   OCR 把「跳過」读成「跳俊」→ 关键词只认「跳过」的跳过确认没有命中；底层卡牌列表仍被 is_remove_card_screen 命中 →
+        #   每轮都走 _exit_remove_screen 交替按 F1 / ESC：F1 弹确认、ESC 关确认、卡死守卫发 SPACE，来回 20 步停。
+        #   正确动作：识别该确认框并只按 ENTER 確認跳过（不按 F1 再弹框、不点取消）。
+        _skip_confirm_leave = any(w in text_corpus for w in (
+            "跳過後", "跳过后", "跳過後將", "跳过后将", "跳過将", "跳过将", "跳過將", "跳过將",
+            "跳俊將", "跳俊将", "跳俊后", "跳俊後", "跳使後", "跳使后", "跳遇後", "跳遇后",
+        )) or (any(w in text_corpus for w in ("跳俊", "跳過", "跳过", "跳使", "跳遇")) and any(w in text_corpus for w in ("無法獲得", "无法获得", "無法得樊", "無法得獎", "無法瘦得", "无法得奖", "無獲得")))
+        _skip_confirm_ask = any(w in text_corpus for w in (
+            "確定要跳", "确定要跳", "碓定要跳", "確認要跳", "确认要跳", "要跳過嗎", "要跳過嘿", "要跳过吗", "要跳過麼", "要跳過?", "仍要跳",
+        ))
+        if _skip_confirm_leave and _skip_confirm_ask and any(w in text_corpus for w in ("取消", "確認", "确认", "ENTER", "ESO", "ESC")):
+            logger.warning("【跳过确认】检测到「跳過後將無法獲得獎勵。確定要跳過嗎？」确认框 -> 按 ENTER 確認跳过（不再按 F1 重弹框）...")
+            self._record(state, "safety:skip_confirm")
+            if not self.ctx.input.tap_action("confirm", delay_after=1.2, label="【跳过确认】ENTER確認"):
+                self.ctx.input.click_rel(0.660, 0.632, delay_after=1.2, label="【跳过确认】点击確認")
+            return True
+
         # 卡厄思資訊 / 關卡資訊 / 撤退二次确认浮层（含 撤退 / 確定要撤退嗎？ / 撤退後無法繼續）：绝不点撤退或確認，立即点取消/ESC 关闭返回局内
         is_retreat_confirm = any(w in text_corpus for w in [
             "確定要撤退", "确定要撤退", "定要撤退", "撤退後無法", "撤退后无法", "撤退俊无法", "無法繼續進行之前", "无法继续进行之前"
