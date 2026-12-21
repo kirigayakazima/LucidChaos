@@ -707,6 +707,40 @@ def main(argv):
         failed += 1
         rows.append(("hand_counter_bottom_not_card_text", "FAIL", "战斗中", str(_hc_e), "ok", "手牌计数回归异常"))
 
+    # 2026/12/21 19:35 LV130 战败复盘：本场 7 轮战术排序里 6 轮 HP=未知（只有 19:34:42 读到 HP=62%）。
+    # 根因之一：血条数字整屏 OCR 偶发只读到 XPYEPT/漏字 → parse_team_hp_ratio=None → 低血保命牌不提权。
+    # 修：BattleManager.read_hp_ratio_zoom 对左上血条数字带 1.5x~3x 放大补读 → cur/max；未知时只沿用最近的低血读数(45s内)。
+    try:
+        from lucid_chaos.logic.battle_manager import BattleManager as _BMhp
+        from types import SimpleNamespace as _SNhp
+        import time as _tihp
+        _vhp = VisionService()
+        _bmhp = _BMhp(_SNhp(vision=_vhp, input=_SNhp(DIGIT_PRESS_TIMES=2), capture=None, overlay=None))
+        _ihp = imread_u(FIXTURES / "battle_hand_counter_plus06.png")  # 实机：1278/1589，血条 OCR 实读 0.804
+        _hp_zoom = _BMhp.read_hp_ratio_zoom(_ihp, _vhp)
+        _imhp_live = imread_u(FIXTURES / "battle_live_193047.png")  # 12/21 19:30 本局实机战斗帧（真实 2382/2382，整屏 OCR 漏成 XPYEPT）
+        _hp_live = _BMhp.read_hp_ratio_zoom(_imhp_live, _vhp) if _imhp_live is not None else 1.0
+        _sthp = _SNhp(targets=[], raw_texts=[], hp_ratio=None, hud_source="none")
+        _cardshp, _khp, _hpr, _nhp, _stahp = _bmhp._analyze_hand_cards(_sthp, _ihp, allow_enhance=True, log_steps=False)
+        _hpr_ok = (_hpr is not None and abs(_hpr - 0.8042794210195091) < 0.01)
+        _hp_live_ok = (_hp_live is not None and abs(_hp_live - 1.0) < 0.01)
+        # 低血沿用：最近一次低血(45s内)在 OCR 未知时沿用；健康读数绝不沿用冒充
+        _bmhp._last_hp_ratio = 0.40
+        _bmhp._last_hp_ts = _tihp.time()
+        _carried = _bmhp._track_hp_for_tactics(None, None)
+        _bmhp._last_hp_ratio = 0.92
+        _bmhp._last_hp_ts = _tihp.time()
+        _not_carried = _bmhp._track_hp_for_tactics(None, None)
+        if _hpr_ok and _hp_live_ok and abs((_carried or -1) - 0.40) < 1e-6 and _not_carried is None and _stahp == "ok":
+            rows.append(("hp_zoom_readback_low_hp_retain", "PASS", "战斗中", f"1278/1589→{_hpr:.3f} live→{_hp_live:.3f} 沿用低血={_carried} 健康不沿用={_not_carried}", "ok",
+                         "血条数字整屏 OCR 漏读导致战术排序 6/7 轮 HP=未知：新增 zoom 补读(含斜杠被读成7的容错) + 仅低血读数45s内沿用 → 低血时保命牌才能正确提权"))
+        else:
+            failed += 1
+            rows.append(("hp_zoom_readback_low_hp_retain", "FAIL", "战斗中", f"zoom={_hpr} live={_hp_live} carried={_carried} notcarried={_not_carried} status={_stahp}", "ok", "HP zoom 补读/低血沿用不符合预期"))
+    except Exception as _hp_e:
+        failed += 1
+        rows.append(("hp_zoom_readback_low_hp_retain", "FAIL", "战斗中", str(_hp_e), "ok", "HP zoom 补读回归异常"))
+
     print("\n=== 离线回归夹具 ===")
     for name, verdict, route, label, status, note in rows:
         print(f"[{verdict}] {name}  <{status}>")

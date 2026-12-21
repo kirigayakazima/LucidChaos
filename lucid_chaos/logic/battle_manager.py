@@ -196,7 +196,7 @@ class BattleManager:
                 if log_steps:
                     logger.info(f"【自动出牌】#{i} 识别为 **0 费** -> 排到最前面优先使用")
 
-        hp_ratio = parse_team_hp_ratio(getattr(state, "targets", None))
+        hp_ratio = self._track_hp_for_tactics(parse_team_hp_ratio(getattr(state, "targets", None)), raw_img)
         tac_notes = []
         try:
             card_positions, tac_notes = optimize_hand_order(
@@ -460,7 +460,76 @@ class BattleManager:
         self._auto_try_fails = 0
         self._auto_was_active = False
         self._speed_2x_cooldown = 0
+        # 2026/12/21 19:35 战败复盘：本场最后一次读到血量是 19:34:42 的 HP=62%，之后多轮 HP=未知。
+        self._last_hp_ratio: Optional[float] = None
+        self._last_hp_ts: float = 0.0
         self._load_lock_template()
+
+    @staticmethod
+    def read_hp_ratio_zoom(raw_img: Optional[np.ndarray], vision) -> Optional[float]:
+        """读左上血条数字 cur/max（如 1278 / 1589）→ cur/max 比例；读不到返回 None。
+
+        2026/12/21 19:32–19:35 LV130 战败复盘（本场只在 19:34:42 读到一次 HP=62%，其余 6 轮 HP=未知）：
+          * 实机 1280x720 下血条数字是带描边的艺术字，整屏 OCR 偶发只读成 `XPYEPT` / `2382/2382` 漏字；
+          * 2x 放大左上血条数字带（rx .10~.38, ry 0~.085）能稳定读回：本场帧 2382/2382(OCR 漏成 XPYEPT 时)、
+            fixture battle_hand_counter_plus06 → 1278/1589=0.804（实机真实血量）、battle_live_1800_misroute → 2657/2657 等；
+          * 1x OCR 的 residue 会把 `/` 读成 `7`（1269 71380 / 1708 / 1708）→ 这里只接受数字/斜杠形式，且 cur<=max*1.01；
+          * 低血(<60%) 时战术排序才会把「海浪的庇佑」等保命牌提前；以前未知时按健康处理 → 保命牌被压后，战败前最后几轮
+            可能读到了低血但没被用上。本方法纯读图，不乱按任何键；读不到返回 None（绝不默认健康）。
+        """
+        if raw_img is None or getattr(raw_img, "size", 0) == 0 or vision is None:
+            return None
+        try:
+            h, w = raw_img.shape[:2]
+            band = raw_img[0:int(0.085 * h), int(0.10 * w):int(0.38 * w)]
+            if band is None or band.size == 0:
+                return None
+            for fac in (1.5, 2.0, 2.5, 3.0):
+                zoom = cv2.resize(band, None, fx=fac, fy=fac, interpolation=cv2.INTER_CUBIC)
+                ocr = vision.locate_all_texts(
+                    zoom, min_score=0.2, ocr_kwargs={"text_score": 0.2, "box_thresh": 0.2}
+                ) or []
+                for t in ocr:
+                    txt = (getattr(t, "text", "") or "").strip()
+                    conf = float(getattr(t, "confidence", 0.0) or 0.0)
+                    compact = re.sub(r"\s+", "", txt).rstrip("@")
+                    # 只认「血条那串大数字」：必须是 4 位左右数字 + 斜杠/7 + 数字，且该文本框要够宽
+                    # （实机检测框宽 ≈ 血条宽 40%+；噪点/零碎片段如 '238270'(0.32w) 宽度不够、置信度也低 → 丢弃）。
+                    # OCR 真实形态：'1278 / 1589'、'1278 71589'（斜杠读成7）、'1269 71380'。
+                    m = re.fullmatch(r"(\d{3,5})(?:[/／]|7)(\d{3,5})", compact)
+                    if not m:
+                        continue
+                    # 必须原本带空白或斜杠：纯数字紧贴（无空格无斜杠）是 OCR 断字产物，不可靠
+                    if not re.search(r"\s|[/／]", txt):
+                        continue
+                    if conf < 0.5:
+                        continue
+                    cur, mx = int(m.group(1)), int(m.group(2))
+                    if mx > 0 and 50 <= mx <= 99999 and 1 <= cur <= mx * 1.01:
+                        return float(max(0.0, min(1.0, cur / float(mx))))
+        except Exception:  # noqa: BLE001
+            return None
+        return None
+
+    def _track_hp_for_tactics(self, hp_ratio: Optional[float], raw_img: Optional[np.ndarray] = None) -> Optional[float]:
+        """把本帧可信 HP 写入状态，并在某一轮 OCR 未知时沿用最近一次读数（仅用于战术排序，不用于宣称健康）。"""
+        now = time.time()
+        if hp_ratio is not None:
+            self._last_hp_ratio = hp_ratio
+            self._last_hp_ts = now
+            return hp_ratio
+        if raw_img is not None and getattr(self.ctx, "vision", None) is not None:
+            z = self.read_hp_ratio_zoom(raw_img, self.ctx.vision)
+            if z is not None:
+                self._last_hp_ratio = z
+                self._last_hp_ts = now
+                return z
+        last = getattr(self, "_last_hp_ratio", None)
+        # 只在「上一次已确认是低血」时沿用（保守偏防御）；上一次是健康值时绝不拿旧读数冒充健康，
+        # 否则血量掉到 60% 以下而这一轮 OCR 又失败时，会被过期的高血量读数误导。
+        if last is not None and last < 0.60 and (now - getattr(self, "_last_hp_ts", 0.0)) <= 45.0:
+            return last
+        return None
 
     def ensure_battle_speed_2x(self, raw_img: np.ndarray, state: Optional[GameState] = None) -> bool:
         """
