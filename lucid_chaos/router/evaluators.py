@@ -1005,6 +1005,36 @@ class SceneEvaluators:
         ):
             return 0.0, {"veto": "camp_shop_safe_area"}
 
+        # 2026/12/22 18:41 实机 P0（卡死守卫 ESC 振荡，人工止损）：章节内「节点分岔选择」画面（右侧上/下两张 3D 地块卡片
+        #   带①②箭头、左下青色缩略路线图、左上队伍 HP 2840/2840、右上 CTRL；没有手牌/EP/回合/使用卡牌等任何战斗 HUD）。
+        #   本帧 eval_roguelike_map=100（暗青面板 .49 + 节点模板 .743 + 青色箭头 .95×2）没有问题；
+        #   但 eval_battle 同样误拿 100：底部手牌带 (0.15,0.70,0.78,0.97) 把左下小地图+3D 地块轮廓当成手牌边缘 hand_edge=.112→+55，
+        #   加上探索/选路共用的左上 HP 条 2840/2840→+50，clamp 到 100 → 与选路并列 margin=0 → ScenePool 门禁返回 UNKNOWN。
+        #   手牌边缘密度、HP 条都是地图/探索共用特征，不能单独当战斗专属证据。
+        #   修：仅当画面**没有任何战斗专属证据**、且肉鸽选路评估本身是强证据(>=80，含双箭头与节点模板)时，给 BATTLE 硬否决，
+        #   把画面交回 肉鸽选路（不放松 min_margin / 不做并列优先）。有任一战斗专属证据（牌数/EP/回合/使用卡牌/敌方红条/E·K 键等）
+        #   一律不否决，避免临场动画/刚发牌/带锁 AUTO 战斗被误杀。
+        _combat_exclusive = bool(
+            _battle_hud_text or _has_deck_counter or deck_match or has_combat_text
+            or _use_card_hint or has_ek_key or boss_pink >= 0.07
+        )
+        if score >= 50.0 and not _combat_exclusive:
+            # 便宜预筛：只有左下小地图那种「暗青面板」占比很高时才复核地图评估器（避免给普通战斗帧增加模板匹配耗时）。
+            _mcrop = img_bgr[int(0.62 * h):int(0.98 * h), int(0.01 * w):int(0.42 * w)]
+            _mcy = 0.0
+            if _mcrop.size > 0:
+                _mhsv = cv2.cvtColor(_mcrop, cv2.COLOR_BGR2HSV)
+                _mm = cv2.inRange(_mhsv, np.array([80, 60, 35]), np.array([105, 255, 150]))
+                _mcy = float(np.count_nonzero(_mm)) / float(_mm.size)
+            det["map_panel_cyan"] = round(_mcy, 4)
+            if _mcy >= 0.25:
+                _map_score, _map_det = cls.eval_roguelike_map(img_bgr, text_corpus, ocr_targets)
+                if _map_score >= 80.0:
+                    det["veto"] = "rogue_map_node_choice_overrides_battle"
+                    det["map_cross_score"] = round(float(_map_score), 1)
+                    det["map_cross_detail"] = {k: _map_det.get(k) for k in ("mini_map_score", "mini_map_tpl", "cyan_ratio") if k in _map_det}
+                    return 0.0, det
+
         return max(0.0, min(100.0, score)), det
 
     # -------------------------------------------------------------

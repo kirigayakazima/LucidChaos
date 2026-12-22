@@ -57,6 +57,10 @@ CASES = [
      "肉鸽选路（亮）"),
     ("rogue_map_dim", "rogue_map_dim.png", "肉鸽选路", "【肉鸽选路】第 1 条路线", "ok",
      "肉鸽选路（压暗过渡帧，靠青色面板占比兜底）"),
+    ("rogue_map_node_choice", "rogue_map_node_choice.png", "肉鸽选路", "【肉鸽选路】第", "ok",
+     "2026/12/22 18:41 实机 P0（人工止损的卡死）：章节内「节点分岔选择」画面（右侧上下两张 3D 地块卡片带①②箭头，左下青色缩略路线图，左上 HP 2840/2840）。"
+     "eval_roguelike_map 正常给 100（暗青面板+节点模板+双箭头），但 eval_battle 被共用血条(2840/2840)+底部手牌带把左下小地图/地块轮廓算成手牌边缘(hand_edge=.112) 骗到 100 → 并列 margin=0 → UNKNOWN 空转。"
+     "修：无任何战斗专属证据且选路为强证据(>=80)时 eval_battle 硬否决返回 0 → 正常路由到肉鸽选路并按编号选路"),
     ("roster_grid_not_route_map", "roster_grid_151639.png", "__ANY__", "返回(ESC)", "ok",
      "2026/12/19 路由门控：战斗员名册（一排角色名）曾被青色单票送进肉鸽选路→按1/2盲按3分钟。现必须被硬否决，不得路由为肉鸽选路且不发任何选路按键"),
     ("hero_profile_not_route_map", "hero_profile_151853.png", "__ANY__", "返回(ESC)", "ok",
