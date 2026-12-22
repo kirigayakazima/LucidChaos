@@ -2049,6 +2049,26 @@ class NodeDecisionEngine:
             return True
 
         # 3. 优先级 2：【移除卡牌】精简卡组（全流程最高优先级；官方快捷键 F1）
+        # 2026/12/22 19:10 实机 P0：router._run_remove_count 已达 max_auto_deletions=1 后，仍被误当成商店货架 → handle_shop
+        #   又把 OCR 里的右上 F1 服务 tooltip「移除卡牌 80」当可点服务，继续按 F1 打开真正移除列表 → 与 router 上限跳过循环卡死。
+        #   修：handle_shop 也遵守单局自动删牌上限；到上限后不再按 F1 进入移除服务（_shop_deleted_card 置位，让后续走购装/ESC离开）。
+        _pp_cfg_shop = (self.config or {}).get("path_planning", {}) or {}
+        try:
+            _max_del_shop = int(_pp_cfg_shop.get("max_auto_deletions", -1))
+        except Exception:  # noqa: BLE001
+            _max_del_shop = -1
+        _router = getattr(self, "_remove_router", None)
+        _already_deleted_cap = False
+        if _max_del_shop >= 0:
+            if _router is not None and getattr(_router, "_run_remove_count", 0) >= _max_del_shop:
+                _already_deleted_cap = True
+            elif getattr(self.econ, "cards_removed", 0) >= _max_del_shop:
+                _already_deleted_cap = True
+        if _already_deleted_cap:
+            if not getattr(self, "_shop_cap_noted", False):
+                self._shop_cap_noted = True
+                logger.info(f"【德朗商店】已达单局自动删牌上限 {_max_del_shop} -> 不再进入移除卡牌服务，改用购装/离开")
+            self._shop_deleted_card = True
         if auto_del and not self._shop_deleted_card:
             del_btn = next(
                 (

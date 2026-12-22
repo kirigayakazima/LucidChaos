@@ -41,6 +41,12 @@ class SceneRouter:
         )
         self.story_pusher = story_pusher
         self.node_engine = node_engine
+        # 2026/12/22：反查指针，让 NodeDecisionEngine.handle_shop 能读到本 router 的单局删牌计数（max_auto_deletions 上限共用同一个事实源）。
+        try:
+            if node_engine is not None:
+                node_engine._remove_router = self
+        except Exception:  # noqa: BLE001
+            pass
         self.path_planner = path_planner
         self.battle_mgr = battle_mgr
         # 「谁说了算」：默认 observer（兼容无配置单测）；线上 config.json 设为 router 单真值
@@ -1101,8 +1107,17 @@ class SceneRouter:
             "欲領取", "欲领取", "領取卡牌", "领取卡牌", "欲取卡牌",
             "戰鬥員", "战斗员", "載門", "载门"
         ])
-        is_shop_shelf_screen = any(w in text_corpus for w in ("剩餘次數", "剩余次数", "免費", "免费")) and any(
-            w in text_corpus for w in ("離開", "离开", "特價", "特价")
+        # 2026/12/22 19:10 实机 P0（卡死守卫 A↔B 振荡安全停止）：德朗商店货架画面被误当「請選擇1張欲移除的卡牌」。
+        #   货架 OCR corpus = `2840/2840 233 移除卡牌 80 調節時間器 標型防毒面具 RFS-17 施虐性 图技能 特價 96 67 35 96 35 200 F5 ESO 3/3 剩餘次数：2次`
+        #   —— 右上 F1 服务 tooltip「移除卡牌 80」被当删牌标题；「剩餘次数」是 繁简混排（剩餘+次数），旧第一组只有 `剩餘次數/剩余次数` 均不命中，
+        #   而「離開」被 OCR 读成 `ESO` → is_shop_shelf_screen=False → is_remove_card_screen 命中 → 走上限跳过 F1/ESC 循环。
+        #   修：第一组补混排变体（剩餘次数/剩余次数/剩余次數），并允许 F5+特價/已購買過 这类货架强特征直接判为商店货架（不依赖被读残的 離開）。
+        is_shop_shelf_screen = (
+            any(w in text_corpus for w in ("剩餘次數", "剩余次数", "剩余次數", "剩餘次数", "免费", "免費"))
+            and any(w in text_corpus for w in ("離開", "离开", "特價", "特价"))
+        ) or (
+            "F5" in text_corpus
+            and any(w in text_corpus for w in ("特價", "特价", "已購買過", "已购买过", "剩餘次", "剩余次", "售罄", "售馨"))
         )
         is_event_choice_screen = any(
             w in text_corpus for w in ("成功時", "成功时", "[巧手]", "[分析]", "[口才]", "[直覺]", "[直觉]", "般8", "般10", "骰8", "骰10")

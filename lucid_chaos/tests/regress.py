@@ -745,6 +745,60 @@ def main(argv):
         failed += 1
         rows.append(("hp_zoom_readback_low_hp_retain", "FAIL", "战斗中", str(_hp_e), "ok", "HP zoom 补读回归异常"))
 
+    # 2026/12/22 19:10 实机 P0：德朗商店货架 OCR 为 `剩餘次数：2次`（繁简混排）→ 旧 is_shop_shelf_screen 第一组未命中；
+    # 又因「移除卡牌」是货架 F1 服务 tooltip，被 is_remove_card_screen 当成真正的「請選擇1張欲移除的卡牌」列表 →
+    # 已达 max_auto_deletions=1 时每轮走上限跳过 F1/ESC，与真实移除列表/装备页往返直到卡死守卫安全停止。
+    try:
+        from lucid_chaos.router.router import SceneRouter as _SRshop
+        from lucid_chaos.router.scene_types import text_locked_scene as _tls
+        from lucid_chaos.core.frame import FrameContext
+        from lucid_chaos.logic.node_engine import NodeDecisionEngine as _NEshop
+        from lucid_chaos.logic.story_pusher import StoryPusher as _SPshop
+        from lucid_chaos.logic.path_planner import PathPlanner as _PPshop
+        from lucid_chaos.logic.combat_planner import optimize_hand_order as _ohp
+        _vsh = VisionService()
+        _ish = imread_u(FIXTURES / "shop_shelf_remove_card.png")
+        _fsh = FrameContext.from_image(_ish, _vsh)
+        _lk = _tls(_fsh.corpus)
+        _lock_ok = (_lk is not None and _lk[0].value == "营地与商店")
+        _cfg_sh = {"main_story": {"boss_action": "auto"}, "card_reward": {"skip_neutral_cards": True},
+                   "path_planning": {"shop_auto_buy": True, "shop_auto_delete_card": True, "shop_allow_buy_cards": False, "max_auto_deletions": 1, "delete_stress_guard": True},
+                   "router": {"max_jitter": 0}, "build_preferences": {"enabled": True, "preset": "auto"}}
+        _ctx_sh = StubCtx(_vsh, _ish)
+        _eng_sh = _NEshop(_ctx_sh, None, _cfg_sh); _eng_sh._evt_sig = None; _eng_sh._evt_stuck = 0
+        _ps_sh = _SPshop(_ctx_sh, _cfg_sh); _ps_sh.node_engine = _eng_sh
+        _rt_sh = _ps_sh.router; _rt_sh.node_engine = _eng_sh; _rt_sh.path_planner = _PPshop(preference="adaptive")
+        _rt_sh._run_remove_count = 1
+        _eng_sh._remove_router = _rt_sh
+        _st_sh = ScreenObserver(_vsh).observe(_ish); _st_sh.gold = 233
+        _rt_sh.dispatch(_ish, _st_sh)
+        _sh_calls = [(c[0], c[1], str(c[3])) for c in _ctx_sh.input.calls]
+        _no_f1 = not any(c[0] == "send_key" and c[1] == 0x70 for c in _ctx_sh.input.calls)
+        _no_removal = not (getattr(_st_sh, "decision", "") or "").startswith("safety:card_removal")
+        _shop_ok = _lock_ok and _no_f1 and _no_removal and getattr(_st_sh.route, "value", None) == "营地与商店"
+        _rmp = imread_u(FIXTURES / "card_remove_list_after_cap.png")
+        _ctx_rm = StubCtx(_vsh, _rmp)
+        _eng_rm = _NEshop(_ctx_rm, None, _cfg_sh); _eng_rm._evt_sig = None; _eng_rm._evt_stuck = 0
+        _ps_rm = _SPshop(_ctx_rm, _cfg_sh); _ps_rm.node_engine = _eng_rm
+        _rt_rm = _ps_rm.router; _rt_rm.node_engine = _eng_rm; _rt_rm.path_planner = _PPshop(preference="adaptive")
+        _rt_rm._run_remove_count = 1  # 本局已达 max_auto_deletions=1（与实机 19:10 状态一致）
+        _eng_rm._remove_router = _rt_rm
+        _st_rm = ScreenObserver(_vsh).observe(_rmp)
+        _rt_rm.dispatch(_rmp, _st_rm)
+        _rm_calls = [(c[0], c[1], c[2], str(c[3])) for c in _ctx_rm.input.calls]
+        _rm_ok = any(c[0] == "tap_action" and c[1] == "cancel" for c in _ctx_rm.input.calls) or any(c[0] == "tap_action" and "上限跳过" in str(c[3]) for c in _ctx_rm.input.calls) or any("上限跳过" in str(c[3]) or "跳过" in str(c[3]) for c in _ctx_rm.input.calls)
+        # 回归：已删过一次达到上限后，真正的请选择移除列表在 cap 时只应 ESC 一次，不能按 F1（F1 会在列表界面再次触发确认/跳过弹窗循环）
+        _rm_ok = _rm_ok and not any(c[0] == "send_key" and c[1] == 0x70 for c in _ctx_rm.input.calls)
+        if _shop_ok and _rm_ok:
+            rows.append(("shop_shelf_vs_remove_list_cap_guard", "PASS", "营地与商店", f"shelf_lock={_lock_ok} shelf_calls={_sh_calls[:3]} list_calls={_rm_calls[:3]}", "ok",
+                         "德朗商店货架(OCR 剩餘次数：2次，含移除卡牌 tooltip) 现锁定为营地与商店→handle_shop 遵守删牌上限不再按 F1；真正移除列表在 cap 时只按 ESC 安全退出，不再与商店货架往返振荡"))
+        else:
+            failed += 1
+            rows.append(("shop_shelf_vs_remove_list_cap_guard", "FAIL", "营地与商店", f"shelf_ok={_shop_ok} list_ok={_rm_ok} shelf={_sh_calls[:4]} list={_rm_calls[:4]}", "ok", "商店货架/移除列表上限门禁回归失败"))
+    except Exception as _sh_e:
+        failed += 1
+        rows.append(("shop_shelf_vs_remove_list_cap_guard", "FAIL", "营地与商店", str(_sh_e), "ok", "商店货架回归异常"))
+
     print("\n=== 离线回归夹具 ===")
     for name, verdict, route, label, status, note in rows:
         print(f"[{verdict}] {name}  <{status}>")
