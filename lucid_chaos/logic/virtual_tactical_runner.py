@@ -44,6 +44,8 @@ class VirtualTacticalRunner:
         self._slot_idx: int = 0
         self._in_battle: bool = False
         self._pending_claim: bool = False
+        self._hub_scroll_ticks: int = 0
+        self._slot_fails: Dict[int, int] = {}
 
     def _is_reward_completed(self, img: Optional[np.ndarray], state=None) -> bool:
         """Check whether the currently selected trial character already shows 「完成」 on the reward bar."""
@@ -66,8 +68,14 @@ class VirtualTacticalRunner:
     def _is_event_page(corpus: str) -> bool:
         if "EP" in corpus or "/10" in corpus:
             return False
+        if any(k in corpus for k in (
+            "戰鬥失敗", "战斗失败", "失敗", "失败", "信號消失", "信号消失", "信媒消失",
+            "沒有獲得的戰利品", "没有获得的战利品", "利品",
+            "MVP", "勝利", "胜利", "戰鬥結束", "战斗结束",
+        )):
+            return False
         return any(k in corpus for k in [
-            "虛擬戰術模擬", "虚拟战术模拟", "虚擬戟術模凝", "虛凝戟術模凝",
+            "虛擬戰術模擬", "虚拟战术模拟", "虚擬戟術模凝", "虛凝戟術模凝", "虚凝戟術模凝",
             "開始體驗", "开始体验", "前往救援",
         ])
 
@@ -88,10 +96,14 @@ class VirtualTacticalRunner:
         raw_texts = getattr(game_state, "raw_texts", None) or []
         corpus = " ".join(raw_texts)
 
-        # 1. Reward popup (獲得道具 / 點擊畫面可關閉視窗)
+        # 1. Reward / item detail popup (獲得道具 / 點擊畫面可關閉視窗 / 持有數量)
         if any(k in corpus for k in ["獲得道具", "获得道具", "點擊畫面可關閉視窗", "点击画面可关闭视窗"]):
             logger.info("【虚拟战术模拟】关闭奖励弹窗 (ENTER)...")
             self.ctx.input.send_key(win32con.VK_RETURN, delay_after=1.2, label="【虚拟战术模拟】关闭奖励弹窗")
+            return
+        if any(k in corpus for k in ["持有數量", "持有数量", "通行證", "通行证", "阿爾基亞"]):
+            logger.info("【虚拟战术模拟】检测到道具详情/通行证浮层，按 ESC 关闭...")
+            self.ctx.input.send_key(win32con.VK_ESCAPE, delay_after=1.2, label="【虚拟战术模拟】ESC关闭浮层")
             return
 
         # 2. Trial Character Guide Modal [X]
@@ -99,17 +111,29 @@ class VirtualTacticalRunner:
             self.battle_mgr.close_trial_guide_modal(img)
             return
 
-        # 3. Victory / Settlement screen
+        # 3. Victory / Defeat Settlement screen
+        is_defeat = any(k in corpus for k in ["戰鬥失敗", "战斗失败", "失敗", "失败", "信號消失", "信号消失", "信媒消失"])
         if (
-            any(k in corpus for k in ["MVP", "勝利", "胜利", "戰鬥結束", "战斗结束", "獲得的戰利品", "没有獲得的", "沒有獲得的", "LV."])
+            (is_defeat or any(k in corpus for k in ["MVP", "勝利", "胜利", "戰鬥結束", "战斗结束", "獲得的戰利品", "没有獲得的", "沒有獲得的", "利品"]))
             and "EP" not in corpus
             and "/10" not in corpus
             and "結束這回合" not in corpus
+            and not self._is_event_page(corpus)
+            and not self._is_activity_hub(corpus)
         ):
-            logger.info("【虚拟战术模拟】体验关已胜利结算，按 ENTER 返回活动页...")
+            if is_defeat:
+                fails = self._slot_fails.get(self._slot_idx, 0) + 1
+                self._slot_fails[self._slot_idx] = fails
+                logger.warning(f"【虚拟战术模拟】体验关战败结算 (slot={self._slot_idx + 1}, fails={fails})，按 ENTER 返回活动页...")
+                if fails >= 2:
+                    logger.warning(f"【虚拟战术模拟】第 {self._slot_idx + 1} 号角色连续战败 {fails} 次，跳过该槽位...")
+                    self._slot_idx += 1
+                self._pending_claim = False
+            else:
+                logger.info("【虚拟战术模拟】体验关已胜利结算，按 ENTER 返回活动页...")
+                self._pending_claim = True
             self.ctx.input.send_key(win32con.VK_RETURN, delay_after=1.8, label="【虚拟战术模拟】确认结算")
             self._in_battle = False
-            self._pending_claim = True
             return
 
         # 4. In-battle popups & combat
@@ -124,7 +148,11 @@ class VirtualTacticalRunner:
             return
 
         screen_name = getattr(getattr(game_state, "screen", None), "name", "")
-        if "EP" in corpus or "/10" in corpus or "CTRL" in corpus or screen_name == "BATTLE":
+        has_real_battle_hud = (
+            "EP" in corpus or "/10" in corpus or "CTRL" in corpus
+            or (self._in_battle and screen_name == "BATTLE" and not self._is_event_page(corpus) and not self._is_activity_hub(corpus))
+        )
+        if has_real_battle_hud:
             self._in_battle = True
             self.battle_mgr.play_round(game_state, raw_img=img, allow_enhance=self.allow_enhance)
             time.sleep(1.2)
@@ -160,8 +188,30 @@ class VirtualTacticalRunner:
 
         # 6. On Activity Hub (other activity tab active)
         if self._is_activity_hub(corpus):
-            logger.info("【虚拟战术模拟】当前在活动总览，切换至【虛擬戰術模擬】标签...")
-            self.ctx.input.click_rel(0.11, 0.19, delay_after=1.2, label="【虚拟战术模拟】切换活动标签")
+            # 优先 OCR 定位左侧【虛擬戰術模擬】标签
+            tab_hit = None
+            for t in (getattr(game_state, "targets", None) or []):
+                txt = (getattr(t, "text", "") or "").strip()
+                rx, ry = getattr(t, "center_rel", (1.0, 1.0))
+                if rx <= 0.28 and "特別" not in txt and "特别" not in txt and any(
+                    k in txt for k in ("虛擬戰術", "虚拟战术", "戰術模擬", "战术模拟", "戟術模凝", "戰術模", "战术模")
+                ):
+                    tab_hit = (rx, ry, txt)
+                    break
+            if tab_hit is not None:
+                logger.info(f"【虚拟战术模拟】OCR 定位活动标签「{tab_hit[2]}」({tab_hit[0]:.3f}, {tab_hit[1]:.3f})，点击进入...")
+                self._hub_scroll_ticks = 0
+                self.ctx.input.click_rel(tab_hit[0], tab_hit[1], delay_after=1.4, label="【虚拟战术模拟】点击活动标签")
+                return
+            self._hub_scroll_ticks += 1
+            at_bottom = any(k in corpus for k in ("已完成活動", "已完成活动", "哀嚎螺旋塔", "零號系統", "零号系统"))
+            scroll_up = at_bottom or ((self._hub_scroll_ticks // 3) % 2 == 1)
+            if scroll_up:
+                logger.info(f"【虚拟战术模拟】当前在活动总览，上滑左侧活动列表查找【虛擬戰術模擬】(tick={self._hub_scroll_ticks})...")
+                self.ctx.input.drag_rel(0.11, 0.28, 0.11, 0.72, steps=10, duration=0.35, delay_after=1.2, label="【虚拟战术模拟】上滑活动列表")
+            else:
+                logger.info(f"【虚拟战术模拟】当前在活动总览，下滑左侧活动列表查找【虛擬戰術模擬】(tick={self._hub_scroll_ticks})...")
+                self.ctx.input.drag_rel(0.11, 0.72, 0.11, 0.28, steps=10, duration=0.35, delay_after=1.2, label="【虚拟战术模拟】下滑活动列表")
             return
 
         # 7. On Home Lobby

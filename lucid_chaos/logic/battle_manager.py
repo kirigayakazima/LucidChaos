@@ -69,7 +69,9 @@ class BattleManager:
         crop_hand = raw_img[int(0.70 * h):int(0.96 * h), int(0.18 * w):int(0.82 * w)]
         hand_ocr = list(self.ctx.vision.locate_all_texts(crop_hand, min_score=0.35) or [])
         hand_corpus = " ".join((t.text or "") for t in hand_ocr)
-        if any(k in hand_corpus for k in self._NON_BATTLE_TOKENS):
+        _clean_hand = re.sub(r"提[煉炼烦練]匣", "", hand_corpus)
+        _has_hand_counter = bool(re.search(r"\b\d{1,2}\s*/\s*10\b", hand_corpus))
+        if not _has_hand_counter and any(k in _clean_hand for k in self._NON_BATTLE_TOKENS):
             if log_steps:
                 logger.warning(f"【战斗护栏】底栏扫描到非战斗词条 ({hand_corpus[:40]}) -> 中止出牌！")
             return [], False, None, [], "aborted"
@@ -1074,7 +1076,8 @@ class BattleManager:
         markers = [
             "心靈術士", "心灵术士", "決鬥家", "决斗家", "先鋒", "先锋",
             "控場師", "控场师", "遊俠", "游侠", "輔助", "辅助",
-            "攻擊型", "攻擎型", "攻击型", "強化型", "强化型", "防禦型", "防御型", "輔助型", "辅助型",
+            "攻擊型", "攻擎型", "攻击型", "強化型", "强化型", "防禦型", "防御型", "輔助型", "辅助型", "平衡型",
+            "額外打擊", "额外打击", "熱情", "热情", "冷靜", "冷静", "本能", "正義", "正义", "秩序", "虛空", "虚空",
             "高費用", "高费用", "疊加上限", "叠加上限", "戰鬥員", "战斗员", "說明", "说明", "獲取", "获取",
         ]
         hits = sum(1 for m in markers if m in text_corpus)
@@ -1293,7 +1296,9 @@ class BattleManager:
             "獨特卡牌平均", "独特卡牌平均", "使用商店", "信用點數", "信用点数",
         )
         state_corpus = " ".join(getattr(state, "raw_texts", None) or [])
-        if any(k in state_corpus for k in non_battle_tokens):
+        _guard_corpus = re.sub(r"提[煉炼烦練]匣", "", state_corpus)
+        _has_hand_hud = bool(re.search(r"\b\d{1,2}\s*/\s*10\b", state_corpus))
+        if not _has_hand_hud and any(k in _guard_corpus for k in non_battle_tokens):
             logger.warning(f"【战斗护栏】检测到非战斗词条 -> 立即中止手动出牌，交回场景路由！")
             return False
         logger.info(f"【智能出牌】执行出牌回合 (第 {self.round_count} 轮)...")

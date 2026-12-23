@@ -959,6 +959,197 @@ class SceneRouter:
                 self.ctx.input.click_rel(0.50, 0.50, delay_after=1.1, label="【灵光展示】点击画面关闭")
             return True
 
+        # 新赛季「關於不朽的假說」局内料理书签弹窗：
+        #   状态1（右侧抽屉已打开，含 僅顯示可製作的料理 / (0/2)/(1/2)/(2/2)）：
+        #     - 0/2 时点右下【加入書籤】(0.73..0.96, 0.90..0.95) 把当前默认选中的料理加入书签；
+        #     - 1/2 或 2/2 时点右上角 X (0.968, 0.056) 关闭抽屉回到主弹窗。
+        #   状态2（主弹窗，右侧抽屉已关闭）：
+        #     - 右下【決定】已亮起 -> 按 ENTER / 点击【決定】确认关闭；
+        #     - 右下【決定】未亮起 -> 点击左侧【+ 書籤】卡片打开右侧抽屉。
+        if any(
+            k in text_corpus for k in (
+                "加入書籤", "加入书签", "加入書綫", "加入書線", "目標的料理", "目标的料理",
+                "製作為目標", "制作为目标", "推薦材料", "推荐材料", "推材料",
+                "僅顯示可製作", "仅显示可制作", "懂无示可製作", "僅显示可製作",
+            )
+        ) or (
+            any(k in text_corpus for k in ("書籤", "书签", "書綫", "書線"))
+            and any(k in text_corpus for k in ("決定", "决定", "今日不再顯示", "今日不再显示", "今日不再无示"))
+        ):
+            self._record(state, "safety:cooking_bookmark_confirm")
+            drawer_open = any(
+                k in text_corpus for k in (
+                    "僅顯示可製作", "仅显示可制作", "懂无示可製作", "僅显示可製作",
+                    "(0/2)", "(1/2)", "(2/2)", "0/2", "1/2", "2/2",
+                )
+            )
+            if drawer_open:
+                if any(k in text_corpus for k in ("(1/2)", "(2/2)", "1/2", "2/2")):
+                    logger.info("【新赛季料理书签】抽屉已加入料理书签 -> 点击右上角 X 关闭抽屉...")
+                    self.ctx.input.click_rel(0.968, 0.056, delay_after=1.0, label="【料理书签】关闭右侧抽屉X")
+                else:
+                    # 首次引导时右侧【暗星式早午餐】有白色高亮框、底部【加入書籤】被遮罩变暗(V<155)；
+                    # 必须先点击高亮的料理卡片，再点亮起的【加入書籤】。
+                    add_btn_bright = True
+                    if raw_img is not None and raw_img.size > 0:
+                        ih, iw = raw_img.shape[:2]
+                        add_roi = raw_img[int(0.90 * ih):int(0.95 * ih), int(0.74 * iw):int(0.95 * iw)]
+                        if add_roi.size > 0:
+                            hsv_a = cv2.cvtColor(add_roi, cv2.COLOR_BGR2HSV)
+                            add_btn_bright = float(np.mean(hsv_a[:, :, 2])) >= 155.0
+                    if not add_btn_bright:
+                        # 选出右侧抽屉中亮度最高的料理卡片（首次强制引导只会放行白色高亮框所在行）
+                        best_row_y = 0.47
+                        if raw_img is not None and raw_img.size > 0:
+                            ih, iw = raw_img.shape[:2]
+                            best_v = -1.0
+                            for y1, y2, cy in ((0.27, 0.37, 0.32), (0.41, 0.53, 0.47), (0.56, 0.67, 0.61)):
+                                r = raw_img[int(y1 * ih):int(y2 * ih), int(0.72 * iw):int(0.96 * iw)]
+                                if r.size > 0:
+                                    v = float(np.mean(cv2.cvtColor(r, cv2.COLOR_BGR2HSV)[:, :, 2]))
+                                    if v > best_v:
+                                        best_v = v
+                                        best_row_y = cy
+                        logger.info(f"【新赛季料理书签】底部【加入書籤】被引导遮罩 -> 点击高亮料理卡片 (0.84, {best_row_y:.2f})...")
+                        self.ctx.input.click_area_rel(0.75, best_row_y - 0.04, 0.94, best_row_y + 0.04, delay_after=1.0, label="【料理书签】点击高亮料理卡片")
+                    else:
+                        logger.info("【新赛季料理书签】右侧料理抽屉已打开 (0/2) -> 点击右下【加入書籤】...")
+                        add_btn = next(
+                            (
+                                t for t in (ocr_targets or [])
+                                if any(k in (getattr(t, "text", "") or "") for k in ("加入書籤", "加入书签", "加入書綫", "加入書線"))
+                                and getattr(t, "center_rel", (0, 0))[0] > 0.68
+                                and getattr(t, "center_rel", (0, 0))[1] > 0.85
+                            ),
+                            None,
+                        )
+                        if add_btn is not None:
+                            self.ctx.input.click_target(add_btn, delay_after=1.0, label="【料理书签】点击加入書籤(OCR)")
+                        else:
+                            self.ctx.input.click_area_rel(0.74, 0.90, 0.95, 0.95, delay_after=1.0, label="【料理书签】点击加入書籤")
+                return True
+
+            # 判断右下角【決定】按钮是否已高亮可用（未加入任何料理书签时按钮呈暗棕色 V<140，按 ENTER 无效）
+            decide_enabled = False
+            if raw_img is not None and raw_img.size > 0:
+                ih, iw = raw_img.shape[:2]
+                btn_roi = raw_img[int(0.89 * ih):int(0.96 * ih), int(0.80 * iw):int(0.98 * iw)]
+                if btn_roi.size > 0:
+                    hsv_btn = cv2.cvtColor(btn_roi, cv2.COLOR_BGR2HSV)
+                    bright_ratio = float(np.count_nonzero(hsv_btn[:, :, 2] >= 160)) / float(hsv_btn.shape[0] * hsv_btn.shape[1])
+                    decide_enabled = bright_ratio >= 0.15
+            if decide_enabled:
+                logger.info("【新赛季料理书签】右下【決定】已亮起 -> 按 ENTER / 点击【決定】确认关闭...")
+                if not self.ctx.input.tap_action("confirm", delay_after=1.0, label="【料理书签】ENTER決定"):
+                    self.ctx.input.click_area_rel(0.82, 0.89, 0.96, 0.95, delay_after=1.0, label="【料理书签】点击決定")
+            else:
+                logger.info("【新赛季料理书签】右下【決定】未亮起（需先加入料理书签）-> 点击左侧【+ 書籤】卡片...")
+                self.ctx.input.click_area_rel(0.32, 0.35, 0.47, 0.65, delay_after=1.2, label="【料理书签】点击左侧+書籤")
+            return True
+
+        # 新赛季「關於不朽的假說」战后【採集行動】选卡弹窗（剝取 / 探索周圍 / 廢棄補給箱 + [F1] 跳過 + [ENTER] 確認）
+        if any(
+            k in text_corpus for k in (
+                "採集行動", "采集行动", "探集行動", "探集行动",
+                "廢棄補給箱", "废弃补给箱", "魔補给箱", "魔補給箱",
+                "可獲得的品項", "可获得的品项",
+            )
+        ) or (
+            any(k in text_corpus for k in ("剝取", "剥取"))
+            and any(k in text_corpus for k in ("探索周圍", "探索周围", "確認", "确认", "跳過", "跳过"))
+        ):
+            self._record(state, "safety:season_gathering_action")
+            has_space_hint = any(
+                "SPACE" in (getattr(t, "text", "") or "").upper()
+                for t in (ocr_targets or [])
+            )
+            if has_space_hint and not getattr(self, "_gather_space_tried", False):
+                self._gather_space_tried = True
+                logger.info("【新赛季採集行動】检测到引导气泡 [SPACE] -> 先按 SPACE 推进引导...")
+                self.ctx.input.send_key(KEYS["SPACE"], delay_after=0.8, label="【採集行動】SPACE推进引导")
+                return True
+            self._gather_space_tried = False
+            logger.info("【新赛季採集行動】选中第 1 张采集卡【剝取】(0.285, 0.50) 并按 ENTER 确认采集...")
+            self.ctx.input.click_area_rel(0.22, 0.36, 0.35, 0.68, delay_after=0.45, label="【採集行動】选中剝取")
+            if not self.ctx.input.tap_action("confirm", delay_after=1.0, label="【採集行動】ENTER確認"):
+                self.ctx.input.click_area_rel(0.82, 0.89, 0.96, 0.95, delay_after=1.0, label="【採集行動】点击確認")
+            return True
+
+        # 新赛季首次教学悬浮气泡（中上屏 0.15<=rx<=0.65 且 0.15<=ry<=0.48 出现独立的 SPACE 提示，如「獲得的材料可以在這裡確認喔。」）
+        # 严格排除右上角常驻图例「SPACE 確認卡牌資訊」(rx>0.75, ry<0.12) 与选牌界面。
+        _upper_space_t = None
+        if not any(
+            k in text_corpus for k in (
+                "確認卡牌", "确懿卡牌", "确认卡牌", "選擇卡牌", "选择卡牌",
+                "欲移除", "欲複製", "欲复制", "CAPS",
+            )
+        ):
+            _upper_space_t = next(
+                (
+                    t for t in (ocr_targets or [])
+                    if (getattr(t, "text", "") or "").strip().upper() == "SPACE"
+                    and 0.15 <= getattr(t, "center_rel", (0.5, 0.9))[0] <= 0.65
+                    and 0.15 <= getattr(t, "center_rel", (0.5, 0.9))[1] <= 0.48
+                ),
+                None,
+            )
+        if _upper_space_t is not None:
+            self._record(state, "safety:upper_tutorial_space_bubble")
+            _ut_step = getattr(self, "_upper_tut_step", 0)
+            self._upper_tut_step = (_ut_step + 1) % 3
+            if _ut_step == 0:
+                logger.info("【教学气泡】检测到上半屏悬浮引导气泡 [SPACE] -> 点击气泡位置推进教学...")
+                self.ctx.input.click_target(_upper_space_t, delay_after=0.8, label="【教学气泡】点击SPACE气泡")
+            elif _ut_step == 1:
+                logger.info("【教学气泡】气泡点击未退出 -> 按 SPACE 推进教学...")
+                self.ctx.input.send_key(KEYS["SPACE"], delay_after=0.8, label="【教学气泡】SPACE推进")
+            else:
+                logger.info("【教学气泡】气泡仍未退出 -> 点击顶部高亮材料栏/画面中央推进教学...")
+                self.ctx.input.click_rel(0.58, 0.055, delay_after=0.8, label="【教学气泡】点击顶部高亮栏")
+            return True
+        self._upper_tut_step = 0
+
+        # 新赛季「派遣支援」多页图文教学弹窗（右侧白色箭头 > 位于 x=0.955, y=0.50；翻到末页后按 ENTER/点击关闭）
+        # 严格排除篝火安全区主界面（按钮栏自带「派遣支援」字样）
+        if any(k in text_corpus for k in ("派遣支援", "派遣任务", "派遣任務")) and not any(
+            k in text_corpus for k in (
+                "方舟都市", "卡厄思", "戰鬥結束", "战斗结束",
+                "德朗商店", "安全區域", "安全区域", "休息", "冥想", "製作料理", "制作料理",
+            )
+        ):
+            self._record(state, "safety:season_dispatch_guide")
+            has_right_arrow = False
+            if raw_img is not None and raw_img.size > 0:
+                ih, iw = raw_img.shape[:2]
+                arrow_roi = raw_img[int(0.43 * ih):int(0.57 * ih), int(0.93 * iw):int(0.985 * iw)]
+                if arrow_roi.size > 0:
+                    hsv_ar = cv2.cvtColor(arrow_roi, cv2.COLOR_BGR2HSV)
+                    white_px = int(np.count_nonzero((hsv_ar[:, :, 1] <= 40) & (hsv_ar[:, :, 2] >= 220)))
+                    has_right_arrow = white_px >= 35
+            if has_right_arrow:
+                logger.info("【新赛季派遣支援】检测到多页教学弹窗右箭头 (>) -> 点击翻下一页 (0.955, 0.50)...")
+                self.ctx.input.click_rel(0.955, 0.500, delay_after=0.8, label="【派遣支援教学】点击右箭头翻页")
+            else:
+                # 区分末页教学弹窗（底部居中白色 [× 確認] 按钮 x=0.40..0.60, y=0.87..0.94，不响应 ENTER）
+                # 与正式派遣支援选卡页（3张卡 + 右下橙色确认按钮）
+                has_center_white_btn = False
+                if raw_img is not None and raw_img.size > 0:
+                    ih, iw = raw_img.shape[:2]
+                    cb_roi = raw_img[int(0.87 * ih):int(0.94 * ih), int(0.41 * iw):int(0.59 * iw)]
+                    if cb_roi.size > 0:
+                        hsv_cb = cv2.cvtColor(cb_roi, cv2.COLOR_BGR2HSV)
+                        white_ratio = float(np.count_nonzero((hsv_cb[:, :, 1] <= 35) & (hsv_cb[:, :, 2] >= 210))) / float(cb_roi.shape[0] * cb_roi.shape[1])
+                        has_center_white_btn = white_ratio >= 0.45
+                if has_center_white_btn:
+                    logger.info("【新赛季派遣支援】教学末页底部居中白色【× 確認】-> 直接点击 (0.50, 0.905) 关闭...")
+                    self.ctx.input.click_area_rel(0.43, 0.88, 0.57, 0.93, delay_after=1.0, label="【派遣支援教学】点击底部確認")
+                else:
+                    logger.info("【新赛季派遣支援】正式派遣选择页 -> 选中中间派遣卡并点击右下确认...")
+                    self.ctx.input.click_rel(0.50, 0.50, delay_after=0.4, label="【派遣支援】选中中间派遣卡")
+                    if not self.ctx.input.tap_action("confirm", delay_after=1.0, label="【派遣支援】ENTER确认"):
+                        self.ctx.input.click_area_rel(0.82, 0.89, 0.96, 0.95, delay_after=1.0, label="【派遣支援】点击右下确认")
+            return True
+
         # -------------------------------------------------------------
         # 装备详情/属性预览弹窗（2026/12/19 18:48 实机卡死 17+ 轮）
         #   画面：第二手段 攻擎力+82 / 天使之環 防力+31 / 自身强化卡牌發时，持缆1回合… / ENTER 返回 / 蜀特卡牌平均费用
@@ -1725,20 +1916,20 @@ class SceneRouter:
 
         elif res.scene == SceneType.HOME_LOBBY:
             if self.config.get("mode") == "galaxy_disaster":
-                logger.info("【流程进度 -> 游戏大厅】检测到主界面大厅，点击右下角【银河系灾害/雪上凝結】活动横幅...")
+                logger.info("【流程进度 -> 游戏大厅】检测到主界面大厅，点击右下角【银河系灾害】赛季活动横幅...")
                 banner_t = next(
                     (
                         t for t in (ocr_targets or [])
-                        if any(k in (getattr(t, "text", "") or "") for k in ("雪上凝結", "凝結", "約定"))
+                        if any(k in (getattr(t, "text", "") or "") for k in ("關於不朽的假說", "关于不朽的假说", "不朽的假說", "不朽的假说", "假說", "假说", "雪上凝結", "凝結", "約定"))
                         and getattr(t, "center_rel", (0, 0))[0] >= 0.72
                         and getattr(t, "center_rel", (0, 0))[1] >= 0.80
                     ),
                     None,
                 )
                 if banner_t is not None:
-                    self.ctx.input.click_target(banner_t, delay_after=2.5, label="【大厅】点击雪上凝結横幅(OCR)")
+                    self.ctx.input.click_target(banner_t, delay_after=2.5, label="【大厅】点击银河系灾害横幅(OCR)")
                 else:
-                    self.ctx.input.click_area_rel(0.78, 0.86, 0.95, 0.94, delay_after=2.5, label="【大厅】点击雪上凝結横幅")
+                    self.ctx.input.click_area_rel(0.78, 0.86, 0.95, 0.94, delay_after=2.5, label="【大厅】点击银河系灾害横幅")
                 return True
             logger.info("【流程进度 -> 游戏大厅】检测到主界面大厅，优先按快捷键 4 进入卡厄思模式...")
             if not self.ctx.input.send_key(KEYS["4"], delay_after=1.5, label="【大厅】按4进入卡厄思"):
@@ -1814,7 +2005,7 @@ class SceneRouter:
                     self.ctx.input.click_area_rel(0.42, 0.86, 0.58, 0.92, delay_after=2.0, label="【银河系灾害】新赛季確認")
                 return True
             if any(k in text_corpus for k in ["是否進入正在進行", "是否进入正在进行", "正在進行的關卡", "正在进行的关卡"]) or (
-                any(k in text_corpus for k in ["天上防護", "天上防护"]) and "撤退" in text_corpus
+                any(k in text_corpus for k in ["天上防護", "天上防护", "播種進化", "播种进化"]) and "撤退" in text_corpus
             ):
                 logger.info("【流程进度 -> 银河系灾害】检测到进行中的卡厄思弹窗，点击底部紫色【進入】继续探索...")
                 enter_btn = next(
@@ -1917,12 +2108,23 @@ class SceneRouter:
                     self.ctx.input.click_area_rel(0.72, 0.83, 0.94, 0.91, delay_after=1.6, label="【银河系灾害】難度進入")
                 return True
             if any(k in text_corpus for k in ["賽季資訊", "赛季资讯", "星雲扭曲", "星云扭曲", "銀河徽章", "银河徽章", "環境變數", "环境变量", "大龜裂", "大龟裂"]):
-                logger.info("【流程进度 -> 银河系灾害】检测到雪上凝結主地图，点击【卡厄思】入口...")
-                chaos_t = next((t for t in (ocr_targets or []) if any(k in getattr(t, "text", "") for k in ["卡厄思", "每週進度", "每周进度", "每迥進度"]) and 0.12 <= getattr(t, "center_rel", (0, 0))[0] <= 0.40 and 0.45 <= getattr(t, "center_rel", (0, 0))[1] <= 0.65), None)
+                logger.info("【流程进度 -> 银河系灾害】检测到银河系灾害主地图，点击【卡厄思】入口...")
+                chaos_t = next(
+                    (
+                        t for t in (ocr_targets or [])
+                        if any(k in getattr(t, "text", "") for k in ["卡厄思", "每週進度", "每周进度", "每迥進度"])
+                        and 0.04 <= getattr(t, "center_rel", (0, 0))[0] <= 0.40
+                        and 0.45 <= getattr(t, "center_rel", (0, 0))[1] <= 0.94
+                    ),
+                    None,
+                )
                 if chaos_t is not None:
                     self.ctx.input.click_target(chaos_t, delay_after=2.0, label="【银河系灾害】卡厄思(OCR)")
+                elif any(k in text_corpus for k in ["雪上凝結", "雪上凝结", "雪凝"]):
+                    self.ctx.input.click_area_rel(0.26, 0.51, 0.34, 0.60, delay_after=2.0, label="【银河系灾害】点击卡厄思(雪上凝結)")
                 else:
-                    self.ctx.input.click_area_rel(0.26, 0.51, 0.34, 0.60, delay_after=2.0, label="【银河系灾害】点击卡厄思")
+                    # 新赛季「關於不朽的假說」卡厄思入口位于左下角 (x≈0.06..0.20, y≈0.78..0.89)
+                    self.ctx.input.click_area_rel(0.06, 0.78, 0.20, 0.89, delay_after=2.0, label="【银河系灾害】点击卡厄思(左下)")
                 return True
             if (
                 any(k in text_corpus for k in ("銀河系災害", "银河系灾害", "銀河系害"))
@@ -1931,13 +2133,14 @@ class SceneRouter:
                         "前往銀河系", "前往银河系", "前往銀河", "前往银河",
                         "推薦活動", "推荐活动", "定期活動", "定期活动",
                         "活動說明", "活动说明", "雪上凝結", "雪上凝结",
+                        "關於不朽的假說", "关于不朽的假说", "不朽的假說", "不朽的假说", "播種進化", "播种进化",
                     )
                 )
             ):
                 logger.info("【流程进度 -> 银河系灾害】检测到银河系灾害主地图加载动画，等待 1.2s UI 淡入...")
                 time.sleep(1.2)
                 return True
-            logger.info("【流程进度 -> 银河系灾害】检测到活动入口页，准备进入【雪上凝結】...")
+            logger.info("【流程进度 -> 银河系灾害】检测到活动入口页，准备进入【银河系灾害】新赛季...")
             right_snow = None
             left_snow = None
             go_btn = None
@@ -1945,7 +2148,7 @@ class SceneRouter:
                 for t in ocr_targets:
                     txt = getattr(t, "text", "")
                     rx, ry = getattr(t, "center_rel", (0.0, 0.0))
-                    if any(k in txt for k in ["雪上凝結", "雪上凝结", "雪凝結", "雪凝结"]):
+                    if any(k in txt for k in ["關於不朽的假說", "关于不朽的假说", "不朽的假說", "不朽的假说", "播種進化", "播种进化", "雪上凝結", "雪上凝结", "雪凝結", "雪凝结"]):
                         if rx > 0.50:
                             right_snow = t
                         elif rx < 0.30:
@@ -1953,11 +2156,11 @@ class SceneRouter:
                     if ("前往" in txt and rx > 0.65 and ry > 0.75) or any(k in txt for k in ["前往銀河系", "前往银河系"]):
                         go_btn = t
             if right_snow is None and left_snow is not None:
-                self.ctx.input.click_target(left_snow, delay_after=0.8, label="【银河系灾害】选中雪上凝結的約定")
+                self.ctx.input.click_target(left_snow, delay_after=0.8, label="【银河系灾害】选中赛季活动标签")
             if go_btn is not None:
                 self.ctx.input.click_target(go_btn, delay_after=2.0, label="【银河系灾害】前往銀河系災害(OCR)")
             else:
-                self.ctx.input.click_area_rel(0.75, 0.81, 0.96, 0.89, delay_after=2.0, label="【银河系灾害】前往銀河系災害")
+                self.ctx.input.click_area_rel(0.75, 0.84, 0.96, 0.92, delay_after=2.0, label="【银河系灾害】前往銀河系災害")
             return True
 
         # -------------------------------------------------------------
