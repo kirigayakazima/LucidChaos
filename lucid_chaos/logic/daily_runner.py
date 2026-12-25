@@ -473,9 +473,11 @@ def adjust_prep_efficiency_and_enter(
     stage_name: str,
     max_allowed_stam: Optional[int] = None,
     log_prefix: str = "【清体力】",
+    allow_raise: bool = True,
 ) -> Tuple[str, int]:
     """
     Verify stamina and battle efficiency multiplier on 配置隊伍 screen, then enter.
+    Automatically adjusts multiplier to max affordable (up to x6) so stamina clears fast.
     Returns (action, efficiency_used) where action in {'insufficient', 'adjusted', 'entered'}.
     """
     if cur_stam is not None and cur_stam < cost:
@@ -483,17 +485,27 @@ def adjust_prep_efficiency_and_enter(
 
     cap = cur_stam if max_allowed_stam is None else (min(cur_stam, max_allowed_stam) if cur_stam is not None else max_allowed_stam)
     enter_cost = parse_prep_enter_cost(targets, corpus, cost)
-    if cap is not None and enter_cost is not None and enter_cost > cap:
-        eff_now = max(2, enter_cost // max(1, cost))
-        max_eff = max(1, cap // max(1, cost))
-        clicks = min(5, max(1, eff_now - max_eff))
-        logger.info(
-            f"{log_prefix}当前【進入】消耗 {enter_cost} > 允许体力 {cap}，下调戰鬥效率 ({eff_now}->{max_eff})..."
-        )
-        for _ in range(clicks):
-            ctx.input.click_rel(0.694, 0.799, delay_after=0.35, label=f"{log_prefix}下调效率(-)")
-        time.sleep(0.35)
-        return "adjusted", max_eff
+    if cap is not None and enter_cost is not None:
+        eff_now = max(1, enter_cost // max(1, cost))
+        max_eff = min(6, max(1, cap // max(1, cost)))
+        if enter_cost > cap:
+            clicks = min(5, max(1, eff_now - max_eff))
+            logger.info(
+                f"{log_prefix}当前【進入】消耗 {enter_cost} > 允许体力 {cap}，下调戰鬥效率 ({eff_now}->{max_eff})..."
+            )
+            for _ in range(clicks):
+                ctx.input.click_rel(0.6989, 0.8286, delay_after=0.35, label=f"{log_prefix}下调效率(-)")
+            time.sleep(0.25)
+            return "adjusted", max_eff
+        if allow_raise and eff_now < max_eff:
+            clicks = min(5, max_eff - eff_now)
+            logger.info(
+                f"{log_prefix}体力充裕 ({cap} >= {max_eff * cost})，上调戰鬥效率 ({eff_now}->{max_eff}) 加速清体..."
+            )
+            for _ in range(clicks):
+                ctx.input.click_rel(0.9692, 0.8286, delay_after=0.30, label=f"{log_prefix}上调效率(+)")
+            time.sleep(0.25)
+            return "adjusted", max_eff
 
     eff_used = max(1, enter_cost // max(1, cost)) if enter_cost is not None else 1
     logger.info(f"{log_prefix}预设队伍就绪，点击右下【進入】开打 ({stage_name}, x{eff_used})...")
@@ -534,6 +546,9 @@ class DailyTaskRunner:
         self._claim_f3_done = False
         self._claim_f2_done = False
         self._phase_ticks = 0
+        # 导航过渡保护窗口（配合 0.35x 极速倍率）：点击跨页面入口后短时间内绝不误按 ESC 回退
+        self._nav_wait_until = 0.0
+        self._eff_raise_tried = False
 
         self._advance_to_next_enabled_phase(initial=True)
 
@@ -741,6 +756,18 @@ class DailyTaskRunner:
         self.last_scene_tag = classify_outer_scene(corpus, targets, game_state=game_state)
 
         if self._handle_safety_modals(img, targets, corpus):
+            return True
+
+        # 队伍/战斗员/效果详情浮层（偶发误触打开，三标签页右上角 X 均在 0.959, 0.055）
+        if (
+            any(k in corpus for k in ("套裝效果", "套装效果"))
+            and any(k in corpus for k in ("夥伴", "伙伴", "命運", "命运", "戰鬥員", "战斗员", "壓力", "压力"))
+        ) or (
+            any(k in corpus for k in ("效果",))
+            and any(k in corpus for k in ("尚無套用", "尚无套用", "被動效果", "被动效果", "健康", "免疲", "免疫"))
+        ):
+            logger.info("【日常】检测到队伍/效果详情浮层 -> 点击右上角 [X] (0.959, 0.055) 关闭...")
+            self.ctx.input.click_rel(0.959, 0.055, delay_after=1.0, label="【日常】关闭队伍详情X")
             return True
 
         if self._is_lobby(corpus) or self._is_ark_city_hub(corpus):
@@ -959,7 +986,8 @@ class DailyTaskRunner:
         # 5.5 方舟都市主页 -> 点击 行政區域（必须先于 "行政區域" in corpus 判定，否则主城地图上的 4 颗粉色爱心会被误点！）
         if self._is_ark_city_hub(corpus):
             logger.info("【方舟都市 -> 外出】进入【行政區域】...")
-            self.ctx.input.click_rel(0.789, 0.460, delay_after=1.5, label="【方舟都市】行政區域")
+            self.ctx.input.click_rel(0.789, 0.460, delay_after=1.2, label="【方舟都市】行政區域")
+            self._nav_wait_until = time.time() + 1.6
             return True
 
         # 6. 行政區域地图：查找粉色心形气泡（自动跳过已访问坐标）
@@ -999,9 +1027,13 @@ class DailyTaskRunner:
             return True
 
         # 6.5 防误入其他建筑界面（政策室/咖啡厅/治疗中心等）-> 立刻返回方舟都市
+        if time.time() < getattr(self, "_nav_wait_until", 0.0):
+            time.sleep(0.18)
+            return True
         if any(k in corpus for k in ("政策室", "庭院咖啡", "治療中心", "研究設施", "星光食堂", "諾諾商店")) and "行政區域" not in corpus and "外出" not in corpus:
             logger.info("【方舟都市 -> 外出】检测到误入其他建筑界面，返回方舟都市...")
-            self.ctx.input.click_rel(0.045, 0.093, delay_after=1.4, label="【外出】退出误入界面")
+            self.ctx.input.click_rel(0.045, 0.093, delay_after=1.0, label="【外出】退出误入界面")
+            self._nav_wait_until = time.time() + 1.2
             return True
 
         # 7. 剧情对白 / 选项（CTRL / SPACE / 选项框）
@@ -1042,8 +1074,9 @@ class DailyTaskRunner:
                 self._advance_to_next_enabled_phase()
                 return True
             logger.info("【清体力】在大厅界面，优先按快捷键 3 进入【模擬】...")
-            if not self.ctx.input.send_key(KEYS["3"], delay_after=1.6, label="【清体力】按3进入模擬"):
-                self.ctx.input.click_rel(0.899, 0.368, delay_after=1.6, label="【清体力】点击模擬")
+            if not self.ctx.input.send_key(KEYS["3"], delay_after=1.2, label="【清体力】按3进入模擬"):
+                self.ctx.input.click_rel(0.899, 0.368, delay_after=1.2, label="【清体力】点击模擬")
+            self._nav_wait_until = time.time() + 1.5
             return True
 
         # 1. 战斗中（交由 BattleManager 执行 16:10 安全原生 AUTO + CTRL 2X）
@@ -1100,6 +1133,9 @@ class DailyTaskRunner:
 
         # 3. 配队准备界面（配置隊伍 + 進入）
         if any(k in corpus for k in ("配置隊伍", "配置隧伍", "配置伍", "配置队伍")):
+            if self._in_sim_battle and time.time() < getattr(self, "_nav_wait_until", 0.0):
+                time.sleep(0.25)
+                return True
             self._in_sim_battle = False
             if stage_cfg and not prep_stage_matches(targets, cat_key, stage_cfg):
                 logger.warning(f"【清体力】当前备战关卡与设定【{stage_cfg['name']}】不符，点击返回重选...")
@@ -1115,12 +1151,18 @@ class DailyTaskRunner:
                 cost,
                 stage_cfg["name"] if stage_cfg else "默认",
                 log_prefix="【清体力】",
+                allow_raise=(not getattr(self, "_eff_raise_tried", False)),
             )
-            if action == "entered":
+            if action == "adjusted":
+                self._eff_raise_tried = True
+            elif action == "entered":
+                self._eff_raise_tried = False
                 self._last_efficiency = max(1, eff_used)
                 self._in_sim_battle = True
                 self._battle_last_seen_ts = time.time()
                 self._stamina_refill_dismiss_count = 0
+                # 点击【進入】后会先扣体力再切入战斗动画，3s 内禁止重读 SIM_PREP 误判体力不足切去 CLAIM
+                self._nav_wait_until = time.time() + 3.0
             elif action == "insufficient":
                 logger.info(f"【清体力】当前自然体力 {stam[0]}/{stam[1]} < {cost}，无需消耗也不补体，结束清体力阶段...")
                 self.ctx.input.click_rel(*TOP_HOME_POS, delay_after=1.5, label="【清体力】返回大厅")
@@ -1133,13 +1175,20 @@ class DailyTaskRunner:
         ):
             self._in_sim_battle = False
             select_sim_training_stage(self.ctx, targets, cat_key, cat, stage_cfg, log_prefix="【清体力】")
+            self._nav_wait_until = time.time() + 1.4
             return True
 
         # 5. 模擬主页（戰鬥訓練 / 超空間的流域 / 哀嚎螺旋塔）
         if any(k in corpus for k in ("戰鬥訓練", "战斗训练", "超空間的流域", "哀嚎螺旋塔", "哀濠螺旋塔")):
             self._in_sim_battle = False
             logger.info("【清体力】进入模擬第 1 项【戰鬥訓練】...")
-            self.ctx.input.click_rel(0.145, 0.550, delay_after=1.6, label="【模擬】戰鬥訓練")
+            self.ctx.input.click_rel(0.145, 0.550, delay_after=1.2, label="【模擬】戰鬥訓練")
+            self._nav_wait_until = time.time() + 1.8
+            return True
+
+        # 5.5 跨页面切换加载保护（防止极速倍率下动画未播完就误按 ESC 回退）
+        if time.time() < getattr(self, "_nav_wait_until", 0.0):
+            time.sleep(0.18)
             return True
 
         # 6. 战斗演出/切波过渡保护：刚在战斗中时绝不按 ESC / 返回 / 主页
@@ -1213,7 +1262,11 @@ class DailyTaskRunner:
             self.ctx.input.click_rel(0.50, 0.50, delay_after=0.8)
             return True
 
-        # 退出其它子界面回到大厅
+        # 退出其它子界面回到大厅（若意外切进了刚开打的模拟战，先托管打完，绝不按 ESC 开队伍详情）
+        if is_sim_battle(targets, corpus) and not is_sim_settlement(corpus):
+            self.battle_mgr.play_round(SimpleNamespace(raw_texts=texts, targets=targets, screen=ScreenState.BATTLE, frame=None), raw_img=img)
+            time.sleep(0.6)
+            return True
         if any(k in corpus for k in ("收集記憶碎片", "重新開始", "重新开始")):
             self.ctx.input.click_rel(0.880, 0.875, delay_after=1.8, label="【领奖】退出结算")
         else:

@@ -214,7 +214,9 @@ def is_equip_detail_popup(text_corpus: str, ocr_targets: Optional[list] = None) 
     #     - 「欲領取/欲领取/領取卡牌/领取卡牌/卡牌獎勵/卡牌奖励/請選擇/请选择」：分配类提示。
     #     （2026/12/19 回归实锤：card_reward_assign / card_assign_memory_no_skip /
     #       equip_assign_mythic_limit / equip_2choice_battle_misroute 四例被过宽判据误杀。）
-    if any(k in corpus for k in ("等級", "等级", "提煉", "提炼", "提烦", "提練", "欲領取", "欲领取", "領取卡牌", "领取卡牌",
+    # 2026/12/25 实机修复：先剥离战斗手牌「提煉匣 / 提烦匣」，绝不能被当成装备底栏「提煉」按钮！
+    _corpus_no_box = re.sub(r"提[煉炼烦練]匣", "", corpus)
+    if any(k in _corpus_no_box for k in ("等級", "等级", "提煉", "提炼", "提烦", "提練", "欲領取", "欲领取", "領取卡牌", "领取卡牌",
                                   "卡牌獎勵", "卡牌奖励", "請選擇", "请选择", "套裝效果", "套装效果", "套裝推薦", "套装推荐")):
         return False
     # ① 独特卡牌平均费用 出现即强信号（仅装备/卡牌详情预览会显示）
@@ -528,11 +530,14 @@ class SceneEvaluators:
         # 关键字表（真机补充）：`事件/觸發/触发/互動/互动` 是**局内交互提示框**最常见的词。
         # 踩坑记录：`觸發【費洛蒙孢子】事件` 被 OCR 拆成 `【洛蒙孢子】`/`】事件` —— 关键字里没有"事件"
         # 就只剩"≥2 个文本块"的弱判据(45分)，于是跟"肉鸽选路"(65) 打平 -> 被路径规划器抢走 -> 点空地。
-        choice_words = ["分享", "資訊", "资讯", "靈光", "灵光", "裝備", "装备", "得装備", "得裝備", "搜索", "前進", "前进",
+        choice_words = ["分享", "資訊", "资讯", "靈光", "灵光", "鎏光", "光一罔", "光一閣", "光一閃", "光一闪",
+                        "裝備", "装备", "装備", "裝备", "得装備", "得裝備", "得装備", "稀有", "傳說", "傅説", "传说",
+                        "搜索", "前進", "前进",
                         "選擇", "选择", "調查", "调查", "無視", "无视",
                         "事件", "觸發", "触发", "互動", "互动", "搜查", "查看", "拾取", "採集", "采集",
-                        "航點", "航点", "用航點", "啟用", "启用",
-                        "信用點", "信用点", "中立", "怪物", "減少", "减少", "獻上", "献上", "銘記", "铭記", "铭记", "洗清", "最大HP"]
+                        "航點", "航点", "用航點", "啟用", "启用", "移除", "複製", "复制", "卡牌",
+                        "信用點", "信用点", "中立", "怪物", "減少", "减少", "獻上", "献上", "銘記", "铭記", "铭记", "洗清", "最大HP",
+                        "隨機", "随機", "随机", "替代品"]
         has_choice_text = any(k in t.text for t in choice_targets for k in choice_words)
         if choice_targets and has_choice_text:
             score += 75.0
@@ -597,13 +602,22 @@ class SceneEvaluators:
             return 0.0, {"veto": "battle_hand_row", "hand_edge": round(hand_edge, 4),
                          "choice_count": len(choice_targets)}
 
-        # Veto: 局内事件对白台词（右下角有 SPACE 推进提示且无选项关键字 -> 应由剧情对白按 SPACE 推进，不该按 1）
+        # Veto: 局内事件/剧情对白台词（右下角有 SPACE 推进提示且无真实选项强词/无 ENTER -> 应由剧情对白按 SPACE 推进，不该按 1）
         has_space_hint = any(
             (getattr(t, "text", "") or "").strip().upper() == "SPACE"
             and t.center_rel[0] >= 0.85 and t.center_rel[1] >= 0.80
             for t in ocr_targets
         )
-        if has_space_hint and not has_choice_text:
+        strong_choice_words = (
+            "分享", "資訊", "资讯", "靈光", "灵光", "鎏光", "光一罔", "光一閣", "光一閃", "光一闪",
+            "裝備", "装备", "裝备", "稀有", "傳說", "傅説", "传说",
+            "搜索", "前進", "前进", "選擇", "选择", "調查", "调查", "無視", "无视",
+            "搜查", "拾取", "採集", "采集", "航點", "航点", "啟用", "启用",
+            "移除", "複製", "复制", "卡牌", "信用點", "信用点", "獻上", "献上",
+            "銘記", "铭記", "铭记", "洗清", "最大HP", "隨機", "随機", "随机", "替代品",
+        )
+        has_strong_choice = any(k in t.text for t in choice_targets for k in strong_choice_words)
+        if has_space_hint and (not has_strong_choice) and ("ENTER" not in text_corpus.upper()):
             score -= 55.0
 
         return max(0.0, min(100.0, score)), {"choice_count": len(choice_targets),
@@ -637,6 +651,13 @@ class SceneEvaluators:
             return 85.0, {"variant": "fragment_hero_select"}
         has_epiphany_word = any(k in text_corpus for k in ["靈光一閃", "灵光一闪", "靈光", "灵光", "一閃", "一闪", "【靈光一】", "靈光一", "光一閣", "光一阁", "【光一", "光一閣】", "光一", "雾光一", "霧光一", "雾光", "霧光"])
         has_hero_word = any(k in text_corpus for k in ["戰鬥員", "战斗员", "欲獲得", "欲获得", "請選擇", "请选择", "的眞", "撑欲瘦得", "摆欲得", "摆欲", "欲得", "欲獲", "的冒", "的闺冒", "的閨冒", "的闺", "的閨", "的戟闺", "的戟問", "戟闺", "戟問", "戳闺"])
+        # 2026/12/25 实机取证修复（可疑的大鍋 播種進化 事件）：
+        # 事件选项「隨機1張卡牌靈光一閃」+「獲得隨機稀有~傳說裝備」会同时命中 has_epiphany_word 与单字「獲」，
+        # 让 eval_epiphany_hero 误拿 65 分，与 EVENT(75) 仅差 10 分导致 UNKNOWN 卡死。
+        # 当存在明显事件选项词且无任何「欲獲/欲得/戰鬥員/請選擇」选人提示时，直接否决。
+        _event_reward_words = ("最大HP", "友軍", "壓力", "压力", "減少", "减少", "稀有", "傳說", "传说", "裝備", "装备", "隨機", "随機", "随机")
+        if not has_hero_word and sum(1 for k in _event_reward_words if k in text_corpus) >= 2:
+            return 0.0, {"veto": "event_choice_rewards"}
         if has_epiphany_word and has_hero_word:
             score += 85.0
         elif has_epiphany_word and any(k in text_corpus for k in ["戰", "战", "獲", "获"]):
@@ -747,7 +768,16 @@ class SceneEvaluators:
             for _b in _brand_kws:
                 text_corpus = text_corpus.replace(_b, " ")
 
-        # 否决：装备二选一 / 装备分配界面含【提煉】【獨特卡牌平均費用】及装备说明里的「回合」字样，绝不能误判战斗中！
+        # 2026/12/25 实机取证（_last_unknown_tie.png）：关卡结算页右上橙色 XP 条 + LV.56 +100(107650/308000)，
+        # 底部奖励图标行边缘密度达 0.0891 且 XP 分数匹配 \d+/\d+，导致 eval_battle 误拿 90 分压过 SETTLEMENT(80)！
+        if (
+            (any(k in text_corpus for k in ("LV.", "Lv.", "LV"))
+             or bool(re.search(r"\+\d+\s*[（(]\s*\d+\s*/\s*\d+", text_corpus)))
+            and find_horizontal_bars(img_bgr, "orange", region=(0.55, 0.08, 1.0, 0.30))
+        ):
+            return 0.0, {'veto': 'xp_settlement_screen'}
+
+        # 否决：裝備二选一 / 装备分配界面含【提煉】【獨特卡牌平均費用】及装备说明里的「回合」字样，绝不能误判战斗中！
         refine_crop = img_bgr[int(0.88 * h):int(0.95 * h), int(0.58 * w):int(0.77 * w)]
         refine_hsv = cv2.cvtColor(refine_crop, cv2.COLOR_BGR2HSV) if refine_crop.size > 0 else None
         pink_px = (
@@ -756,7 +786,8 @@ class SceneEvaluators:
             else 0
         )
         has_refine_hsv = (pink_px >= 25000)
-        if has_refine_hsv or any(k in text_corpus for k in ("提煉", "提炼", "提烦", "提練", "獨特卡牌平均", "独特卡牌平均", "請選擇裝備", "请选择装备", "請選擇戰鬥員", "请选择战斗员")):
+        _tc_no_box = re.sub(r"提[煉炼烦練]匣", "", text_corpus)
+        if has_refine_hsv or any(k in _tc_no_box for k in ("提煉", "提炼", "提烦", "提練", "獨特卡牌平均", "独特卡牌平均", "請選擇裝備", "请选择装备", "請選擇戰鬥員", "请选择战斗员")):
             return 0.0, {'veto': 'equip_refine_screen'}
 
         # 否决：戰鬥員列表/名册界面（2026/12/19 13:47 实锤）：
@@ -974,8 +1005,8 @@ class SceneEvaluators:
         if is_memory_process_screen(text_corpus, ocr_targets):
             return 0.0, {"veto": "memory_process_screen"}
 
-        # Veto: 零号系统/卡厄思分支/大厅界面（背景科技台座边缘密度高，但包含零号系统/法典文字）
-        if any(k in text_corpus for k in ["零號系統", "零号系统", "零號", "零号", "選擇法典", "选择法典", "法典紀錄", "備援協議", "卡厄思顯現", "卡厄思显现", "卡厄思", "方舟都市", "戰鬥員", "出擊"]):
+        # Veto: 零号系统/卡厄思分支/大厅/探索度界面（背景科技台座边缘密度高，但包含零号系统/法典/探索度文字）
+        if any(k in text_corpus for k in ["零號系統", "零号系统", "零號", "零号", "選擇法典", "选择法典", "法典紀錄", "備援協議", "卡厄思顯現", "卡厄思显现", "卡厄思", "方舟都市", "戰鬥員", "出擊", "探索度", "獎勵資訊", "奖励资讯", "未知區域", "未知区域"]):
             return 0.0, {"veto": "non_battle_lobby_screen"}
 
         # Veto: 装备重铸界面
@@ -1015,9 +1046,12 @@ class SceneEvaluators:
         #   修：仅当画面**没有任何战斗专属证据**、且肉鸽选路评估本身是强证据(>=80，含双箭头与节点模板)时，给 BATTLE 硬否决，
         #   把画面交回 肉鸽选路（不放松 min_margin / 不做并列优先）。有任一战斗专属证据（牌数/EP/回合/使用卡牌/敌方红条/E·K 键等）
         #   一律不否决，避免临场动画/刚发牌/带锁 AUTO 战斗被误杀。
+        # 2026/12/25 实机 P0（20261224-201048_UNKNOWN_未知巡航_stuck6）：三分支肉鸽选路右侧红色剑旗落在
+        #   boss_pink 采样带 (0.40..0.80, 0.13..0.20) 触发 boss_pink=0.076 (>=0.07)，绕过了下面的地图复核否决。
+        #   真正的 Boss 战必有手牌/EP/回合/E·K 键等文字或计数证据，绝不会同时出现左下暗青路线图 >=0.25 + 选路 100 分。
         _combat_exclusive = bool(
             _battle_hud_text or _has_deck_counter or deck_match or has_combat_text
-            or _use_card_hint or has_ek_key or boss_pink >= 0.07
+            or _use_card_hint or has_ek_key
         )
         if score >= 50.0 and not _combat_exclusive:
             # 便宜预筛：只有左下小地图那种「暗青面板」占比很高时才复核地图评估器（避免给普通战斗帧增加模板匹配耗时）。
@@ -1101,12 +1135,13 @@ class SceneEvaluators:
             "重鑄裝備", "重装备", "重装備", "重新整理", "欲套用",
             "神之錘", "神之锤", "神之鈺", "神之槌", "使用神之", "強化的裝備", "强化的装备", "强化的装備"
         ]
-        if any(k in text_corpus for k in [
+        _ea_no_box = re.sub(r"提[煉炼烦練]匣", "", text_corpus)
+        if any(k in _ea_no_box for k in [
             "選擇戰鬥員", "选择战斗员", "請選擇戰鬥員", "请选择战斗员",
             "選擇裝備", "选择装备", "請選擇裝備", "请选择装备", "请摆装備", "請擺裝備",
-            "提煉", "提炼", "提烦", "0/120pt", "130pt", "140pt", "150pt",
+            "提煉", "提炼", "提烦", "提練", "0/120pt", "130pt", "140pt", "150pt",
             "欲領取卡牌", "欲领取卡牌", "撑欲取卡牌", "撐欲取卡牌",
-        ] + reforge_god_kws) or re.search(r"\d+/\d+pt", text_corpus, re.IGNORECASE):
+        ] + reforge_god_kws) or re.search(r"\d+/\d+pt", _ea_no_box, re.IGNORECASE):
             score += 55.0
         elif any(k in text_corpus for k in ["裝備", "装备", "装備"]) and score >= 40:
             score += 30.0
@@ -1263,6 +1298,20 @@ class SceneEvaluators:
         det: Dict[str, Any] = {}
         h, w = img_bgr.shape[:2]
 
+        # 2026/12/25 实机取证（20261225-101149_VICTORY_SETTLEMENT_stuck4 & 103724 B08 MVP 结算）：
+        # 故事模式战斗任务抽屉（B01/B04）含「贏得戰鬥 / 15回合內取得戰鬥勝利 / 獎勵」+ 右下紫色【進入】，
+        # 需否决交给 STAGE_MAP；但「3星胜利结算页」同样显示这三条星级条件，必须排除带 XP 条/MVP/下一個任務 的真结算页！
+        _is_xp_or_mvp_settle = (
+            any(k in text_corpus for k in ("MVP", "下一個任務", "下一个任务"))
+            or (
+                (any(k in text_corpus for k in ("LV.", "Lv.", "LV"))
+                 or bool(re.search(r"\+\d+\s*[（(]\s*\d+\s*/\s*\d+", text_corpus)))
+                and bool(find_horizontal_bars(img_bgr, "orange", region=(0.55, 0.08, 1.0, 0.30)))
+            )
+        )
+        if not _is_xp_or_mvp_settle and any(k in text_corpus for k in ("委託人資訊", "委托人资讯", "贏得戰鬥", "赢得战斗", "回合內取得", "回合内取得")):
+            return 0.0, {"veto": "story_combat_mission_drawer"}
+
         # Feature 0（形状优先，主人定的原则）：右上角**橙色横向进度条**（关卡奖励结算的 XP 条）。
         # 这是这个界面最干净的形状特征：实测「结算」界面 1 条，而"选关抽屉"0 条
         # （抽屉也有紫色宽按钮，所以光靠按钮颜色区分不开）。
@@ -1299,6 +1348,8 @@ class SceneEvaluators:
         # 关卡奖励结算的其它辅助字样
         if any(k in text_corpus for k in ["獎勵", "奖励", "LV.", "Lv.", "LV"]) :
             score += 15.0
+        if re.search(r"\+\d+\s*[（(]\s*\d+\s*/\s*\d+", text_corpus):
+            score += 20.0
 
         # Veto 1: Never treat stage info drawer with "撤退" / "關卡資訊" as settlement!
         if any(k in text_corpus for k in ["撤退", "關卡資訊", "关卡资讯"]):

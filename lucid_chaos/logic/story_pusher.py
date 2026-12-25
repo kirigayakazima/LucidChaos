@@ -40,6 +40,8 @@ class StoryPusher:
         #   native_auto —— 原生 AUTO 托管（旧行为，默认）
         #   smart      —— 脚本按战术序列接管出牌（回AP→叠劍穗/凝聚→清手牌合体→明滅劍斩杀）
         self.battle_action = str(story_cfg.get("battle_action", "native_auto")).strip().lower()
+        self.smart_min_level = int(story_cfg.get("smart_min_level", 0) or 0)
+        self.current_chaos_level = int((config.get("galaxy_disaster", {}) or {}).get("target_level", 0) or 0)
         self.auto_speed = story_cfg.get("auto_speed", True)
         self.map_swipe_count = 0
         from .path_planner import PathPlanner
@@ -425,6 +427,12 @@ class StoryPusher:
         h, w = raw_img.shape[:2]
         text_corpus = " ".join(state.raw_texts)
 
+        # 加载/连接过渡防连点（如 B09 配置队伍点击【進入】后的「連接中......」全屏遮罩）
+        if any(k in text_corpus for k in ("連接中", "连接中", "載入中", "载入中", "連線中", "连线中")):
+            logger.info("【外层选关】检测到「連接中/載入中」过渡遮罩 -> 静默等待加载完成...")
+            time.sleep(0.8)
+            return True
+
         # 1. Check [進入] / [觀看故事] Buttons: Full-Screen Stage, Side Drawer, OR Team Prep (配置隊伍)
         # Find 【進入】 button.
         # ⚠️ 真机踩坑：抽屉里有正文 `和阿黛海特一起進入夢中的世界` 含「進入」，
@@ -465,10 +473,14 @@ class StoryPusher:
         is_cleared_drawer = any(w in text_corpus for w in ["重新觀看", "重新观看", "重新挑戰", "重新挑战", "再次觀看", "再次观看"])
         if is_cleared_drawer:
             logger.warning("【关卡抽屉】检测到已通关关卡详情（显示【重新觀看/重新挑戰】而非【進入】），判定为误触！")
-            logger.info("【关卡抽屉】点击右上角 [X] 关闭抽屉并向左拖动地图以展现右侧未通关节点...")
             self.ctx.input.click_area_rel(0.950, 0.070, 0.980, 0.105, delay_after=0.5, label="【已通关抽屉】点击[X]")
             self.ctx.input.click_rel(0.25, 0.50, delay_after=0.5, label="【已通关抽屉】点击空白关闭")
-            self.ctx.input.drag_rel(0.80, 0.50, 0.25, 0.50, steps=25, duration=0.45)
+            if getattr(self, "_next_chap_blocked", False):
+                logger.info("【关卡抽屉】回扫模式 -> 关闭抽屉并向右拖动地图继续向左寻找未通关 B 任务...")
+                self.ctx.input.drag_rel(0.22, 0.50, 0.82, 0.50, steps=24, duration=0.42)
+            else:
+                logger.info("【关卡抽屉】点击右上角 [X] 关闭抽屉并向左拖动地图以展现右侧未通关节点...")
+                self.ctx.input.drag_rel(0.80, 0.50, 0.25, 0.50, steps=25, duration=0.45)
             time.sleep(0.8)
             self.map_swipe_count = getattr(self, "map_swipe_count", 0) + 1
             return True
@@ -482,20 +494,56 @@ class StoryPusher:
         if active_node:
             self.map_swipe_count = 0
             cx, cy, (rx, ry) = active_node
+            if rx < 0.06:
+                logger.info(f"【外层选关】可推进关卡被裁剪在左侧边缘 (rx={rx:.3f}, ry={ry:.3f}) -> 向右拖动地图拉回视野...")
+                self.ctx.input.drag_rel(0.28, 0.50, 0.75, 0.50, steps=20, duration=0.35)
+                time.sleep(0.8)
+                return True
+            if rx > 0.94:
+                logger.info(f"【外层选关】可推进关卡被裁剪在右侧边缘 (rx={rx:.3f}, ry={ry:.3f}) -> 向左拖动地图拉回视野...")
+                self.ctx.input.drag_rel(0.75, 0.50, 0.28, 0.50, steps=20, duration=0.35)
+                time.sleep(0.8)
+                return True
             logger.info(f"【外层选关】锁定可推进新关卡 (坐标: {rx:.3f}, {ry:.3f})，点击展开详情...")
             self.ctx.input.click_client(cx, cy, delay_after=1.5, jitter=8, label="【外层选关】可推进关卡")
             return True
 
-        # Check next chapter entry
-        next_chap = self._find_next_chapter_entry(raw_img, ocr_targets=ocr_targets)
-        if next_chap:
-            cx, cy, (rx, ry), desc = next_chap
-            logger.info(f"【章节切换】当前章节已通关！锁定下一章节入口 ({desc}, 坐标: {rx:.3f}, {ry:.3f})，点击进入下一章...")
-            self.ctx.input.click_client(cx, cy, delay_after=3.0, jitter=6, label="【章节切换】下一章节入口")
+        # Check next chapter entry (跳过限时未开放章节，如「剩餘18天22小時」/ 连续点击2次未切章 -> 回扫本章剩余 B 战斗任务)
+        next_chap_locked_toast = bool(re.search(r"剩[餘余]\s*\d+\s*[天日]", text_corpus)) or any(
+            k in text_corpus for k in ("尚未開放", "尚未开放", "未開放", "未开放", "小時後開放", "小时后开放")
+        )
+        if next_chap_locked_toast:
+            self._next_chap_blocked = True
+            logger.info("【章节切换】检测到下一章限时未开放（剩餘天数提示）-> 改为向左回扫本章未通关战斗任务(B01~B09)...")
+        if not getattr(self, "_next_chap_blocked", False):
+            next_chap = self._find_next_chapter_entry(raw_img, ocr_targets=ocr_targets)
+            if next_chap:
+                self._next_chap_tries = getattr(self, "_next_chap_tries", 0) + 1
+                if self._next_chap_tries <= 2:
+                    cx, cy, (rx, ry), desc = next_chap
+                    logger.info(f"【章节切换】当前章节已通关！锁定下一章节入口 ({desc}, 坐标: {rx:.3f}, {ry:.3f})，点击进入下一章 (第 {self._next_chap_tries} 次)...")
+                    self.ctx.input.click_client(cx, cy, delay_after=2.5, jitter=6, label="【章节切换】下一章节入口")
+                    self.map_swipe_count = 0
+                    return True
+                self._next_chap_blocked = True
+                logger.info("【章节切换】下一章入口连续 2 次点击无变化（疑似未解锁）-> 改为向左回扫本章剩余关卡/战斗任务...")
+
+        # Swipe to reveal subsequent stages (next_chap 已确认锁定时，改为向右拖地图回到左侧扫 B 战斗任务)
+        if getattr(self, "_next_chap_blocked", False):
+            self.map_swipe_count = getattr(self, "map_swipe_count", 0) + 1
+            if self.map_swipe_count <= 6:
+                logger.info(f"【外层选关】下一章未解锁，向右拖动地图回扫左侧未通关战斗任务/支线 (第 {self.map_swipe_count}/6 次)...")
+                self.ctx.input.drag_rel(0.22, 0.50, 0.82, 0.50, steps=24, duration=0.42)
+                time.sleep(1.0)
+                return True
+            logger.info("【外层选关】已回扫到左侧尽头，重新向右扫视一次确认无遗漏...")
+            self._next_chap_blocked = False
+            self._next_chap_tries = 0
             self.map_swipe_count = 0
+            self.ctx.input.drag_rel(0.80, 0.50, 0.25, 0.50, steps=24, duration=0.42)
+            time.sleep(1.0)
             return True
 
-        # Swipe to reveal subsequent stages
         self.map_swipe_count = getattr(self, "map_swipe_count", 0) + 1
         if self.map_swipe_count <= 4:
             logger.info(f"【外层选关】当前视图未见未通关高亮关卡(均为已通关✓)，向左长按拖动地图展现右侧后续关卡/章节 (第 {self.map_swipe_count} 次)...")
@@ -532,7 +580,13 @@ class StoryPusher:
                 return False
 
         h, w = raw_img.shape[:2]
-        text_corpus = " ".join(state.raw_texts) if state else ""
+        text_corpus = " ".join(state.raw_texts)
+
+        # 加载/连接过渡防连点（如 B09 配置队伍点击【進入】后的「連接中......」全屏遮罩）
+        if any(k in text_corpus for k in ("連接中", "连接中", "載入中", "载入中", "連線中", "连线中")):
+            logger.info("【外层选关】检测到「連接中/載入中」过渡遮罩 -> 静默等待加载完成...")
+            time.sleep(0.8)
+            return True if state else ""
 
         # P3 遥测（主人 2026/12/19）：整局结算/探索结果自动存整帧证据 + 记录胜负，
         # 下次跑完直接看图定位死因（本局 09:58 结算画面没留证据，只能靠日志猜）。
@@ -655,7 +709,13 @@ class StoryPusher:
                 return False
 
         h, w = raw_img.shape[:2]
-        text_corpus = " ".join(state.raw_texts) if state else ""
+        text_corpus = " ".join(state.raw_texts)
+
+        # 加载/连接过渡防连点（如 B09 配置队伍点击【進入】后的「連接中......」全屏遮罩）
+        if any(k in text_corpus for k in ("連接中", "连接中", "載入中", "载入中", "連線中", "连线中")):
+            logger.info("【外层选关】检测到「連接中/載入中」过渡遮罩 -> 静默等待加载完成...")
+            time.sleep(0.8)
+            return True if state else ""
 
         # 1. 优先检测与处理「消除記憶」二次确认弹窗（真机截图 media_1791714616227_d1e35cca.png）
         # 弹窗特征：文案含「損壞資料」「消滅」「已消滅的損壞資料將無法復原」「即將消滅的損壞資料」「以解除深層創傷」或
@@ -949,11 +1009,18 @@ class StoryPusher:
             time.sleep(1.0)
             return True
 
-        # 智能出牌（config main_story.battle_action == "smart"，主人 2026/12/19 调优）：
-        # LV130 局连续溃败复盘结论：原生 AUTO 牌序瞎打（罗斯薇瑟明滅劍/劍穗连携完全打不出来），
-        # 且普通战在 AUTO 关闭时脚本只会傻等。这里把普通战与首领战（boss_action=auto）
-        # 一律改为脚本按战术序列接管出牌（combat_planner.optimize_hand_order 的分层连携）。
-        if self.battle_action == "smart" and (not is_boss or self.boss_action == "auto"):
+        # 智能出牌（config main_story.battle_action == "smart"）：
+        # 2026/12/25 提速优化（主人确认）：低于 smart_min_level（默认 110）且原生 AUTO 未被锁时，
+        # 直接走游戏原生 AUTO 托管观战（零出牌 OCR，战斗提速 3~5x）；
+        # 达到 >= smart_min_level 或 AUTO 带锁（Boss/特殊战斗）才由脚本按战术序列接管出牌。
+        _eff_lv = int(getattr(self, "current_chaos_level", 0) or 0)
+        _below_smart_min = (self.smart_min_level > 0 and 0 < _eff_lv < self.smart_min_level)
+        use_smart = (
+            self.battle_action == "smart"
+            and (not is_boss or self.boss_action == "auto")
+            and (is_locked or not _below_smart_min)
+        )
+        if use_smart:
             # 战斗证据护栏（2026/12/19 13:47 实锤）：戰鬥員列表被误判成战斗后，
             # 智能出牌把角色名当手牌盲按 82 轮。没有战斗证据就绝不出牌。
             _roster_hit = any(k in text_corpus for k in ("戰鬥員列表", "战斗员列表", "戟闺眞列表", "戟闺真列表")) or (
@@ -1004,7 +1071,7 @@ class StoryPusher:
         # 普通战斗：如果原生 AUTO 已经开启，直接观战！
         if auto_status == 'ACTIVE' and not is_boss:
             logger.info("【战斗托管】原生【自动战斗】运行中 (金色高亮)，脚本处于观战状态...")
-            time.sleep(1.5)
+            time.sleep(0.55)
             return True
 
         # 普通战斗：若原生 AUTO 未开启，依次尝试 点击 / 按 R 激活，绝不手动出牌

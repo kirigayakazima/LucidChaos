@@ -572,11 +572,18 @@ class BattleManager:
             return False
 
         hsv = cv2.cvtColor(crop, cv2.COLOR_BGR2HSV)
-        mask_gold = cv2.inRange(hsv, np.array([12, 60, 120]), np.array([32, 255, 255]))
+        # 2026/12/25 实机实测 (105408)：半透明灰底叠加粉色背景墙时 S=60 会把未点亮白圈误判成 gold=82(ACTIVE)！
+        # 提高饱和度到 S>=80：未点亮白圈=0，点亮金色图标=183，彻底消除误判观战。
+        mask_gold = cv2.inRange(hsv, np.array([12, 80, 120]), np.array([32, 255, 255]))
         gold_count = int(np.count_nonzero(mask_gold))
         if gold_count >= 40:
             return False
 
+        # 与 orchestrator._ensure_speed_2x 共享冷却时间戳，防止同秒双发 CTRL 互相开关 2X！
+        _now_ts = time.time()
+        if _now_ts - float(getattr(self.ctx, "_last_speed_2x_ts", 0.0) or 0.0) < 3.0:
+            return False
+        self.ctx._last_speed_2x_ts = _now_ts
         logger.info("【战斗加速】检测到右上角 ⏩(CTRL) 未开启2X，按 CTRL 激活倍速...")
         self.ctx.input.tap_action("toggle_speed", delay_after=0.35, label="【战斗加速】2X(CTRL键)")
         self._speed_2x_cooldown = 4
@@ -754,7 +761,9 @@ class BattleManager:
             return 'UNKNOWN'
 
         hsv = cv2.cvtColor(crop, cv2.COLOR_BGR2HSV)
-        mask_gold = cv2.inRange(hsv, np.array([12, 60, 120]), np.array([32, 255, 255]))
+        # 2026/12/25 实机实测 (105408)：半透明灰底叠加粉色背景墙时 S=60 会把未点亮白圈误判成 gold=82(ACTIVE)！
+        # 提高饱和度到 S>=80：未点亮白圈=0，点亮金色图标=183，彻底消除误判观战。
+        mask_gold = cv2.inRange(hsv, np.array([12, 80, 120]), np.array([32, 255, 255]))
         gold_count = int(np.count_nonzero(mask_gold))
         # 实测真机：未开启 = 0~25；真正激活时高亮金圈 68~200+。
         # 阈值取 40，安全稳定区分。
@@ -953,9 +962,13 @@ class BattleManager:
             return False
         # 注意：手牌丢弃/选择弹窗（「選擇1張想要丟棄的卡牌 / 0/1 / 隱藏」）左侧同样可能带「ESC 取消選擇 / ENTER 使用卡牌」，
         # 绝不能因此一刀切 veto！仅在不含丢弃/选择提示时才因「取消選擇/使用卡牌」排除。
+        _m_prog = re.search(r'\b([0-4])\s*/\s*([1-5])\b', text_corpus)
+        _has_partial_prog = bool(_m_prog and int(_m_prog.group(1)) < int(_m_prog.group(2)))
         has_explicit_select_prompt = any(w in text_corpus for w in [
             "想要丟", "想要丢", "丟棄", "丢弃", "丟葉", "丢葉", "欲產生", "欲产生", "欲生成", "欲保留", "欲檢索", "欲检索",
+            "消滅", "消灭", "消减", "消減", "想要消", "想消",
             "0/1", "0 / 1", "0/2", "0 / 2", "0/3", "0 / 3",
+            "1/2", "1 / 2", "1/3", "1 / 3", "2/3", "2 / 3",
         ])
         if not has_explicit_select_prompt and any(w in text_corpus for w in ["取消選擇", "取消選", "取消撑", "取消选择", "使用卡牌"]):
             return False
@@ -970,12 +983,13 @@ class BattleManager:
                 "欲產生", "欲产生", "欲生成", "欲保留", "欲檢索", "欲检索",
                 "欲丟棄", "欲丢弃", "欲消耗", "欲抽取",
                 "丟棄", "丢弃", "丟葉", "丢葉", "想要丟", "想要丢",
+                "消滅", "消灭", "消减", "消減", "想要消", "想消",
                 "產生的卡牌", "产生的卡牌", "生成的卡牌", "保留的卡牌", "檢索的卡牌", "检索的卡牌"
             ]) or (
                 any(w in text_corpus for w in ["最多", "最少"]) and any(w in text_corpus for w in ["卡牌", "卡", "牌"])
             ) or (
-                any(w in text_corpus for w in ["0/1", "0 / 1", "0/2", "0 / 2", "0/3", "0 / 3"])
-                and (has_hide_btn or any(w in text_corpus for w in ["全選", "全选", "請選擇", "请选择"]))
+                _has_partial_prog
+                and (has_hide_btn or any(w in text_corpus for w in ["全選", "全选", "請選擇", "请选择", "選撑", "选撑"]))
                 and not any(w in text_corpus for w in ["0/4", "補充", "凭证", "憑證"])
             )
         )
@@ -991,7 +1005,7 @@ class BattleManager:
         m_count = (
             re.search(r'最多\s*(\d+)\s*[张張]', text_corpus)
             or re.search(r'[請请]選[擇择]\s*(\d+)\s*[张張]', text_corpus)
-            or re.search(r'0\s*/\s*(\d+)', text_corpus)
+            or re.search(r'[0-4]\s*/\s*([1-5])\b', text_corpus)
         )
         if m_count:
             try:
@@ -1000,11 +1014,25 @@ class BattleManager:
                 need_count = 1
 
         is_hand_select = (
-            any(w in text_corpus for w in ["丟棄", "丢弃", "丟葉", "丢葉", "想要丟", "想要丢", "棄牌", "弃牌", "全選", "全选"])
+            any(w in text_corpus for w in [
+                "丟棄", "丢弃", "丟葉", "丢葉", "想要丟", "想要丢", "棄牌", "弃牌", "全選", "全选",
+                "消滅", "消灭", "消减", "消減", "想要消", "想消", "想要消滅", "想要消灭", "想消滅", "想消灭", "消耗", "捨棄", "舍弃",
+            ])
             or bool(re.search(r'\d{1,2}\s*/\s*10', text_corpus))
         )
 
         if is_hand_select:
+            # 2026/12/25 实机取证（20261225-095510_BATTLE_stuck5）：
+            # 当界面处于 1/2 等半选状态时，再点 #1 会把已选的卡取消选中！
+            # 若存在左上角【全選】(0.098, 0.145) 且需要多选，直接点【全選】-> 右下【✓ ENTER】一次搞定。
+            if need_count >= 2 and any(w in text_corpus for w in ("全選", "全选")):
+                logger.info(f"【战斗选牌·手牌】检测到【全選】按钮（需选 {need_count} 张）-> 点击左上【全選】+ 右下【✓ ENTER】确认...")
+                self.ctx.input.click_rel(0.098, 0.145, delay_after=0.35, label="【战斗选牌·手牌】点击全選")
+                if not self.ctx.input.tap_action("confirm", delay_after=0.45, label="【战斗选牌·手牌】ENTER确认"):
+                    self.ctx.input.click_rel(0.916, 0.862, delay_after=0.9, label="【战斗选牌·手牌】点击確認")
+                else:
+                    self.ctx.input.click_rel(0.916, 0.862, delay_after=0.9, label="【战斗选牌·手牌】点击確認")
+                return True
             logger.info(f"【战斗选牌·手牌】检测到手牌选择弹窗（需选 {need_count} 张），从底部手牌区选牌...")
             card_xs = []
             if ocr_targets:
@@ -1028,9 +1056,11 @@ class BattleManager:
                 self.ctx.input.click_rel(click_x, click_y, delay_after=0.35, label=f"【战斗选牌·手牌】第{idx+1}张")
                 time.sleep(0.2)
             time.sleep(0.3)
-            logger.info("【战斗选牌·手牌】手牌已选择，按 ENTER 确认...")
-            if not self.ctx.input.tap_action("confirm", delay_after=1.2, label="【战斗选牌·手牌】ENTER确认"):
-                self.ctx.input.click_rel(0.930, 0.835, delay_after=1.2, label="【战斗选牌·手牌】点击確認")
+            logger.info("【战斗选牌·手牌】手牌已选择，点击右下【✓ ENTER】确认...")
+            if not self.ctx.input.tap_action("confirm", delay_after=0.45, label="【战斗选牌·手牌】ENTER确认"):
+                self.ctx.input.click_rel(0.916, 0.862, delay_after=1.0, label="【战斗选牌·手牌】点击確認")
+            else:
+                self.ctx.input.click_rel(0.916, 0.862, delay_after=0.9, label="【战斗选牌·手牌】点击確認")
             return True
 
         logger.info("【战斗选牌】检测到局内卡牌产生/检索选择弹窗（请选择欲产生的卡牌）...")
@@ -1116,6 +1146,17 @@ class BattleManager:
 
         h, w = raw_img.shape[:2]
         text_corpus = " ".join(state.raw_texts)
+
+        # 2026/12/25 实机取证（20261225-095933_BATTLE_stuck4）：
+        # 误点敌人会展开左半屏「敌人详情面板」（弱點/行動次數/健康/此怪物受擊時），
+        # 期间 1~10 与 E 全被吞掉，且战斗内 StuckGuard 不发 ESC，会永久空转。
+        if (
+            any(k in text_corpus for k in ("行動次數", "行动次数", "行動次数", "行动次數", "此怪物", "變異體", "变异体"))
+            and any(k in text_corpus for k in ("弱點", "弱点", "健康", "虛弱", "虚弱", "瀕死", "濒死"))
+        ):
+            logger.info("【战斗自救】检测到左侧「敌人详情面板」遮挡出牌 -> 按 ESC 关闭并返回战斗...")
+            self.ctx.input.tap_action("cancel", delay_after=0.6, label="【战斗】关闭敌人详情(ESC)")
+            return True
 
         # 2026/12/19 P0：结束回合确认框「是否要在不使用它們的情況下結束這回合？」(ENTER 确认 / ESC 取消)。
         # 每回合首次进入 play_round 时先识别一次：若画面正停在该确认框（上一帧按 E 后 0.5s 内未及确认/慢帧），
@@ -1222,7 +1263,7 @@ class BattleManager:
             self._auto_try_fails = 0
             self._auto_was_active = True
             logger.info("【战斗托管】原生【自动战斗】运行中 (金色高亮)，脚本处于观战状态...")
-            time.sleep(1.5)
+            time.sleep(0.55)
             return True
 
         if auto_status == 'INACTIVE':
@@ -1451,37 +1492,27 @@ class BattleManager:
         # 打出一张后后续编号整体偏一位，连按错牌。现在：始终复查计数(独立底栏 ROI 0.94~0.995)，
         # 只要计数减少就按差值左移队列；若该牌完全没生效（计数不变且无弹窗）最多重试 1 次。
         _probe_fail_streak = 0
+        from ..core.timing import wait_until_changed as _wait_changed
         for q_i, c in enumerate(play_queue):
             play_idx = max(1, min(self.MAX_HAND, int(c['index'])))
             c_desc = f"#{play_idx} [{c['type']}:{c['title'] or '手牌'}] (费用={c['cost']})"
             logger.info(f"【自动出牌】按编号打出 {c_desc}（键盘 {play_idx} 号键，按两下）...")
-            self.ctx.input.tap_card(play_idx, delay_after=(0.45 if hand_known else 0.3),
+            self.ctx.input.tap_card(play_idx, delay_after=(0.22 if hand_known else 0.16),
                                     label=f"【战斗】出牌 {c_desc} (键 {play_idx})")
             played += 1
-            time.sleep(0.3)
 
-            # 试探复查（始终执行）：
-            #   ① 点数不足 -> ESC 收手
-            #   ② 选牌/丢牌/确认弹窗 -> 交还外层
-            #   ③ 读取底部 NN/10（0.94~0.995 独立 ROI）→ 计数减少则左移剩余队列编号
-            #   ④ 计数没变且没有弹窗 → 这一下没生效，最多重试 1 次同一编号
-            probe = self.ctx.capture.capture() if getattr(self.ctx, "capture", None) else None
+            # OK-script 风格：短轮询等画面变化（一变立刻下一步），替代盲目固定 sleep(0.3)
+            _cap = getattr(self.ctx, "capture", None)
+            probe = None
+            if _cap is not None:
+                if type(self.ctx.input).__name__ == "RecordingInput":
+                    probe = _cap.capture()
+                else:
+                    _, probe = _wait_changed(_cap, raw_img, timeout=0.35, interval=0.06, threshold=2.0)
             if probe is not None and getattr(probe, "size", 0):
-                try:
-                    ph, pw = probe.shape[:2]
-                    region = probe[int(0.12 * ph):int(0.34 * ph), int(0.22 * pw):int(0.78 * pw)]
-                    pt = self.ctx.vision.locate_all_texts(region, min_score=0.4)
-                    pc = " ".join(getattr(t, "text", "") or "" for t in pt)
-                except Exception:  # noqa: BLE001
-                    pc = ""
-                if any(w in pc for w in ("點數不足", "点数不足")):
-                    logger.warning(f"【自动出牌】第 {played} 张出不起（游戏提示『點數不足』）-> "
-                                   f"按 ESC 取消，本轮不再出牌（已出 {played - 1} 张）")
-                    self.ctx.input.tap_action("cancel", delay_after=0.8, label="【战斗】取消選擇(ESC)")
-                    break
-                if any(w in pc for w in ("想要丟", "想要丢", "丟棄", "丢弃", "欲產生", "欲产生", "欲生成", "欲檢索", "欲检索", "0/1", "0/2", "0/3", "隱藏", "隐藏")):
-                    logger.info("【自动出牌】检测到出牌触发了选牌/丢牌弹窗 -> 暂停本轮出牌交由选牌处理器完成（绝不误按 E 结束回合）！")
-                    return True
+                ph, pw = probe.shape[:2]
+                # 1) 先只读底部独立手牌计数 ROI（0.94~0.995，极小图 <35ms）：
+                #    只要手牌数干净地减少了，说明牌已成功离手打出，直接跳过顶部弹窗 OCR（省 50%+ OCR！）
                 new_cnt = None
                 try:
                     cnt_crop = probe[int(0.94 * ph):int(0.995 * ph), int(0.38 * pw):int(0.62 * pw)]
@@ -1503,15 +1534,31 @@ class BattleManager:
                     if new_cnt == 0:
                         logger.info("【自动出牌】手牌已全部打空 (0/10)，提前结束本轮出牌！")
                         break
-                elif new_cnt is not None and cur_hand_count is not None and new_cnt == cur_hand_count and not pc.strip():
+                    continue
+
+                # 2) 手牌数没减少（或读不到）时，再检查顶部是否弹出了「點數不足 / 选牌 / 丢牌」弹窗
+                try:
+                    region = probe[int(0.12 * ph):int(0.34 * ph), int(0.22 * pw):int(0.78 * pw)]
+                    pt = self.ctx.vision.locate_all_texts(region, min_score=0.4)
+                    pc = " ".join(getattr(t, "text", "") or "" for t in pt)
+                except Exception:  # noqa: BLE001
+                    pc = ""
+                if any(w in pc for w in ("點數不足", "点数不足")):
+                    logger.warning(f"【自动出牌】第 {played} 张出不起（游戏提示『點數不足』）-> "
+                                   f"按 ESC 取消，本轮不再出牌（已出 {played - 1} 张）")
+                    self.ctx.input.tap_action("cancel", delay_after=0.5, label="【战斗】取消選擇(ESC)")
+                    break
+                if any(w in pc for w in ("想要丟", "想要丢", "丟棄", "丢弃", "欲產生", "欲产生", "欲生成", "欲檢索", "欲检索", "0/1", "0/2", "0/3", "隱藏", "隐藏")):
+                    logger.info("【自动出牌】检测到出牌触发了选牌/丢牌弹窗 -> 暂停本轮出牌交由选牌处理器完成（绝不误按 E 结束回合）！")
+                    return True
+                if new_cnt is not None and cur_hand_count is not None and new_cnt == cur_hand_count and not pc.strip():
                     # 牌没有离手：可能是动画未完成/第一下被吃掉，重试一次同编号（最多连续 1 次）
                     if _probe_fail_streak < 1 and played < self.MAX_PLAY_PER_TURN:
                         _probe_fail_streak += 1
-                        time.sleep(0.35)
+                        time.sleep(0.18)
                         logger.warning(f"【自动出牌】{c_desc} 按下后手牌数仍为 {new_cnt}/{cur_hand_count}（未生效）-> 重试一次...")
-                        self.ctx.input.tap_card(play_idx, delay_after=0.45,
+                        self.ctx.input.tap_card(play_idx, delay_after=0.22,
                                                 label=f"【战斗】重试出牌 {c_desc} (键 {play_idx})")
-                        time.sleep(0.3)
                     else:
                         logger.warning(f"【自动出牌】{c_desc} 重试后仍未生效 -> 跳过该牌不推进编号...")
                 else:
@@ -1521,13 +1568,15 @@ class BattleManager:
         # 5. 结束回合（键盘 E）
         # -------------------------------------------------------------
         logger.info(f"【回合结束】本轮已出 {played} 张 -> 按 E 键结束回合（官方快捷键：結束回合）...")
-        self.ctx.input.tap_action("end_turn", delay_after=1.5, label="【战斗】结束回合(E键)")
+        self.ctx.input.tap_action("end_turn", delay_after=0.45, label="【战斗】结束回合(E键)")
         # 2026/12/19 P0：手里还有牌时按 E 会弹确认框「是否要在不使用它們的情況下結束這回合？」(ENTER 确认 / ESC 取消)。
-        # 原代码按完 E 直接返回，下一帧把它当普通战斗画面重新出牌→回合永远结束不了。
-        # 这里等 0.5s 后看一帧：识别到确认框文本就按 ENTER 确认（有 CTRL「下次不再显示」提示时不触碰，避免关掉2倍速）。
+        # 这里用 wait_until_changed 等待确认框或敌方回合画面出现，响应更快。
         try:
-            time.sleep(0.5)
-            confirm_img = self.ctx.capture.capture() if getattr(self.ctx, "capture", None) else None
+            _cap = getattr(self.ctx, "capture", None)
+            if _cap is not None and type(self.ctx.input).__name__ != "RecordingInput":
+                _, confirm_img = _wait_changed(_cap, raw_img, timeout=0.65, interval=0.08, threshold=2.0)
+            else:
+                confirm_img = _cap.capture() if _cap is not None else None
             if confirm_img is not None and getattr(confirm_img, "size", 0):
                 ch, cw = confirm_img.shape[:2]
                 mid = confirm_img[int(0.25 * ch):int(0.62 * ch), int(0.22 * cw):int(0.78 * cw)]
@@ -1537,7 +1586,7 @@ class BattleManager:
                     "ENTER" in ccorpus.upper() and "取消" in ccorpus
                 ):
                     logger.info("【回合结束】检测到『是否要在不使用它們的情況下結束這回合？』确认框 -> 按 ENTER 确认结束回合...")
-                    self.ctx.input.tap_action("confirm", delay_after=1.2, label="【战斗】ENTER确认结束回合")
+                    self.ctx.input.tap_action("confirm", delay_after=0.7, label="【战斗】ENTER确认结束回合")
         except Exception:  # noqa: BLE001
             pass
         return True

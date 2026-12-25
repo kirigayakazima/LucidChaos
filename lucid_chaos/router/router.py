@@ -414,13 +414,44 @@ class SceneRouter:
                 self.ctx.input.click_rel(0.890, 0.880, delay_after=1.0, label="【誓约刻印】点击確認")
             return True
 
-        # 主线/活动故事跳过确认弹窗（「確定要跳過當前對話嗎？」+ CTRL 下次登入前不再顯示 + ENTER 確認）
+        # 2026/12/25 实机取证（20261225-100413_EVENT）：
+        # 左侧「敌人详情面板」会被 eval_event_choice 误判成 95 分事件去点击敌人导致死循环。
+        # 在场景路由前优先拦截并按 ESC 关闭。
+        if (
+            any(k in text_corpus for k in ("行動次數", "行动次数", "行動次数", "行动次數", "此怪物", "變異體", "变异体"))
+            and any(k in text_corpus for k in ("弱點", "弱点", "健康", "虛弱", "虚弱", "瀕死", "濒死"))
+        ):
+            logger.info("【战斗自救】全局捕获左侧「敌人详情面板」-> 按 ESC 关闭并返回战斗...")
+            self._record(state, "safety:close_enemy_info_drawer")
+            self.ctx.input.tap_action("cancel", delay_after=0.6, label="【战斗】关闭敌人详情(ESC)")
+            return True
+
+        # 主线/活动故事跳过确认弹窗（「確定要跳過當前對話嗎？」+ CTRL 下次登入前不再顯示 + 橙色【確認】）
+        # 2026/12/25 实机取证（20261225-094044_UNKNOWN_stuck4）：
+        #   CTRL 能勾选复选框 (cb_orange: 0 -> 515)，但后台 ENTER 无法点下橙色【確認】(0.51..0.81, 0.72..0.80)。
+        #   仅在复选框未勾选时按 CTRL，然后直接点击橙色【確認】按钮！
         if any(w in text_corpus for w in ["跳過當前", "跳过当前", "跳過当前", "跳過這個故事", "跳过这个故事", "確定要跳過", "确定要跳過", "确定要跳过"]):
-            logger.info("【剧情跳过】全局捕获「確定要跳過當前對話嗎？」弹窗 -> CTRL 勾选不再提示 + ENTER 确认跳过！")
+            logger.info("【剧情跳过】全局捕获「確定要跳過當前對話嗎？」弹窗 -> 勾选不再提示 + 直接点击橙色【確認】跳过！")
             self._record(state, "safety:story_skip_confirm")
             if any(w in text_corpus for w in ["下次登入前", "不再顯示", "不再显示", "不再示"]):
-                self.ctx.input.tap_action("toggle_speed", delay_after=0.25, label="【剧情跳过】CTRL勾选不再提示")
-            self.ctx.input.tap_action("confirm", delay_after=1.0, label="【剧情跳过】ENTER确认跳过")
+                _cb_checked = False
+                if raw_img is not None and raw_img.size > 0:
+                    _sih, _siw = raw_img.shape[:2]
+                    _cb = raw_img[int(0.63 * _sih):int(0.685 * _sih), int(0.405 * _siw):int(0.440 * _siw)]
+                    if _cb.size > 0:
+                        _cbhsv = cv2.cvtColor(_cb, cv2.COLOR_BGR2HSV)
+                        _cb_orange = int(
+                            np.count_nonzero(
+                                (_cbhsv[:, :, 0] >= 5)
+                                & (_cbhsv[:, :, 0] <= 28)
+                                & (_cbhsv[:, :, 1] >= 120)
+                                & (_cbhsv[:, :, 2] >= 150)
+                            )
+                        )
+                        _cb_checked = _cb_orange >= 150
+                if not _cb_checked:
+                    self.ctx.input.tap_action("toggle_speed", delay_after=0.25, label="【剧情跳过】CTRL勾选不再提示")
+            self.ctx.input.click_area_rel(0.55, 0.73, 0.77, 0.79, delay_after=1.0, label="【剧情跳过】点击橙色確認")
             return True
 
         # 故事/体验关卡开局「角色指南 / 戰鬥員說明」全屏弹窗（如 達莉亞 疊加上限增加 + 右上角 [X]）-> 立即点击 [X] 关闭
@@ -444,6 +475,8 @@ class SceneRouter:
                     k in text_corpus for k in (
                         "EP", "/10", "回合", "進入", "进入", "配置隊伍", "配置队伍", "故事", "進度",
                         "強化", "强化", "攻擊", "攻击", "攻擎", "護盾", "护盾", "弱點", "弱点", "剩餘行動", "剩余行动",
+                        "靈光", "灵光", "鎏光", "移除", "稀有", "傳說", "傅説", "装備", "裝備", "中立", "銘記",
+                        "怪物的HP", "最大HP", "HP30%", "信用點", "保存材料", "採集", "派遣",
                     )
                 )
             )
@@ -471,7 +504,7 @@ class SceneRouter:
                 center_choice = next(
                     (
                         t for t in (ocr_targets or [])
-                        if 0.22 <= getattr(t, "center_rel", (0, 0))[1] <= 0.78
+                        if 0.22 <= getattr(t, "center_rel", (0, 0))[1] <= 0.68
                         and 0.12 <= getattr(t, "center_rel", (0, 0))[0] <= 0.88
                         and sum(1 for ch in (getattr(t, "text", "") or "").strip() if '\u4e00' <= ch <= '\u9fff' or ch.isalpha()) >= 2
                         and (getattr(t, "text", "") or "").strip().upper() not in ("CTRL", "SPACE", "AUTO", "SKIP", "ESC", "ENTER", "LOG")
@@ -886,10 +919,23 @@ class SceneRouter:
         #   幻影选项空点循环直到卡死守卫停机 -> 直接按 SPACE 推进剧情。
         #   真实事件框(ENTER)、灵光一闪触发屏、战斗出牌屏均带排除关键词，绝不误触发。
         has_space_hint = any((getattr(t, "text", "") or "").strip().upper() == "SPACE" for t in (ocr_targets or []))
+        has_bottom_right_space = any(
+            (getattr(t, "text", "") or "").strip().upper() == "SPACE"
+            and getattr(t, "center_rel", (0.0, 0.0))[0] >= 0.85
+            and getattr(t, "center_rel", (0.0, 0.0))[1] >= 0.80
+            for t in (ocr_targets or [])
+        )
         has_narration_line = any(
             len((getattr(t, "text", "") or "").strip()) >= 12
             and any(ch in (getattr(t, "text", "") or "") for ch in ("，", "。", "？", "！", "，", "。"))
             for t in (ocr_targets or [])
+        ) or (
+            has_bottom_right_space
+            and any(
+                len((getattr(t, "text", "") or "").strip()) >= 8
+                and 0.68 <= getattr(t, "center_rel", (0.0, 0.0))[1] <= 0.96
+                for t in (ocr_targets or [])
+            )
         )
         has_option_or_enter = ("ENTER" in text_corpus.upper()) or any(
             w in text_corpus for w in (
@@ -900,6 +946,14 @@ class SceneRouter:
             )
         )
         if has_space_hint and has_narration_line and not has_option_or_enter:
+            _now_z = time.time()
+            _auto_skip_s = bool((self.config.get("main_story", {}) or {}).get("auto_skip_dialog", True))
+            if _auto_skip_s and (_now_z - getattr(self, "_last_narration_z_ts", 0.0)) >= 8.0:
+                self._last_narration_z_ts = _now_z
+                logger.info("【剧情旁白护栏】检测到台词演出 -> 尝试按 Z 极速跳过整段剧情（8s 冷却）...")
+                self._record(state, "safety:story_narration_skip_z")
+                self.ctx.input.tap_action("skip_cutscene", delay_after=0.55, label="【剧情】Z尝试跳过")
+                return True
             logger.info("【剧情旁白护栏】检测到台词演出（SPACE 提示且无 ENTER/选项证据）-> 按 SPACE 推进剧情...")
             self._record(state, "safety:story_narration_advance")
             if not self.ctx.input.tap_action("advance_dialogue", delay_after=0.6, label="【剧情】推进台词(SPACE)"):
@@ -1047,6 +1101,59 @@ class SceneRouter:
                 self.ctx.input.click_area_rel(0.32, 0.35, 0.47, 0.65, delay_after=1.2, label="【料理书签】点击左侧+書籤")
             return True
 
+        # 新赛季「關於不朽的假說」通关结算【選擇保存材料 (0/1)】界面
+        # 2026/12/25 实机取证（20261225-091809_UNKNOWN_stuck7 / 091824_EVENT_stuck10）：
+        #   - OCR 常把標題读成「撑保存材料」，底部提示「※未保存的材料會消失。」
+        #   - 若有首次教学遮罩（SPACE 气泡位于 ry 0.40~0.72）-> 先按 SPACE 推进教学
+        #   - 右下【決定】按钮未选中(0/1)为灰色禁用态，选中后变橙色启用态 (>= 0.72) -> 直接点击【決定】
+        #   - 否则点击底部【自動選擇】(0.535, 0.926) 自动填充最优材料；连续 3 次未推进则按 F1 跳过
+        if any(
+            k in text_corpus for k in (
+                "保存材料", "未保存的材料", "已解鎖欄位數", "已解锁栏位数",
+            )
+        ):
+            self._record(state, "safety:season_save_material")
+            _sm_space = any(
+                "SPACE" in (getattr(t, "text", "") or "").upper()
+                and 0.40 <= getattr(t, "center_rel", (0.5, 0.9))[1] <= 0.72
+                for t in (ocr_targets or [])
+            )
+            if _sm_space:
+                logger.info("【新赛季保存材料】检测到首次教学遮罩 [SPACE] -> 按 SPACE 推进教学...")
+                self.ctx.input.send_key(KEYS["SPACE"], delay_after=0.8, label="【保存材料】SPACE推进教学")
+                return True
+            _sm_confirm_enabled = False
+            if raw_img is not None and raw_img.size > 0:
+                _smih, _smiw = raw_img.shape[:2]
+                _smbtn = raw_img[int(0.89 * _smih):int(0.96 * _smih), int(0.81 * _smiw):int(0.97 * _smiw)]
+                if _smbtn.size > 0:
+                    _smhsv = cv2.cvtColor(_smbtn, cv2.COLOR_BGR2HSV)
+                    _smorange = int(
+                        np.count_nonzero(
+                            (_smhsv[:, :, 0] >= 5)
+                            & (_smhsv[:, :, 0] <= 28)
+                            & (_smhsv[:, :, 1] >= 110)
+                            & (_smhsv[:, :, 2] >= 150)
+                        )
+                    )
+                    _sm_confirm_enabled = (float(_smorange) / float(_smbtn.shape[0] * _smbtn.shape[1])) >= 0.72
+            if _sm_confirm_enabled:
+                self._save_mat_attempt = 0
+                logger.info("【新赛季保存材料】检测到右下【決定】已启用(橙色) -> 直接点击确认推进...")
+                self.ctx.input.click_area_rel(0.82, 0.895, 0.96, 0.955, delay_after=1.1, label="【保存材料】点击決定")
+                return True
+            _sm_att = int(getattr(self, "_save_mat_attempt", 0))
+            self._save_mat_attempt = _sm_att + 1
+            if _sm_att >= 3:
+                self._save_mat_attempt = 0
+                logger.info("【新赛季保存材料】多次自动选择未推进 -> 点击【F1 跳過】避免卡死...")
+                if not self.ctx.input.send_key(KEYS["F1"], delay_after=1.0, label="【保存材料】F1跳過"):
+                    self.ctx.input.click_area_rel(0.64, 0.895, 0.78, 0.955, delay_after=1.0, label="【保存材料】点击跳過")
+                return True
+            logger.info(f"【新赛季保存材料】右下【決定】未启用 -> 点击底部【自動選擇】(0.535, 0.926) (第{_sm_att + 1}次)...")
+            self.ctx.input.click_area_rel(0.46, 0.895, 0.60, 0.955, delay_after=0.9, label="【保存材料】点击自動選擇")
+            return True
+
         # 新赛季「關於不朽的假說」战后【採集行動】选卡弹窗（剝取 / 探索周圍 / 廢棄補給箱 + [F1] 跳過 + [ENTER] 確認）
         if any(
             k in text_corpus for k in (
@@ -1069,10 +1176,54 @@ class SceneRouter:
                 self.ctx.input.send_key(KEYS["SPACE"], delay_after=0.8, label="【採集行動】SPACE推进引导")
                 return True
             self._gather_space_tried = False
-            logger.info("【新赛季採集行動】选中第 1 张采集卡【剝取】(0.285, 0.50) 并按 ENTER 确认采集...")
-            self.ctx.input.click_area_rel(0.22, 0.36, 0.35, 0.68, delay_after=0.45, label="【採集行動】选中剝取")
-            if not self.ctx.input.tap_action("confirm", delay_after=1.0, label="【採集行動】ENTER確認"):
-                self.ctx.input.click_area_rel(0.82, 0.89, 0.96, 0.95, delay_after=1.0, label="【採集行動】点击確認")
+            _g_attempt = int(getattr(self, "_gather_attempt", 0))
+            self._gather_attempt = _g_attempt + 1
+            if _g_attempt >= 3:
+                self._gather_attempt = 0
+                logger.info("【新赛季採集行動】多次选卡未推进 -> 按 F1 跳过采集避免卡死...")
+                if not self.ctx.input.send_key(KEYS["F1"], delay_after=1.0, label="【採集行動】F1跳過"):
+                    self.ctx.input.click_area_rel(0.63, 0.90, 0.78, 0.96, delay_after=1.0, label="【採集行動】点击跳過")
+                return True
+            # 2026/12/25 实机修复：与「派遣支援」同一问题——tap_action("confirm") 返回 True 会屏蔽右下确认点击，
+            # 且重复点选同一张卡可能取消选中。改为先看右下【確認】是否已呈橙色启用态：
+            #   - 橙色比例 >= 0.35 -> 直接点击右下【確認】按钮
+            #   - 灰色禁用态       -> 只选中一次采集卡（优先 OCR 定位，兼容 1/2/3 卡排版），下一帧变橙后再点确认
+            _g_confirm_enabled = False
+            if raw_img is not None and raw_img.size > 0:
+                _gih, _giw = raw_img.shape[:2]
+                _gbtn = raw_img[int(0.89 * _gih):int(0.96 * _gih), int(0.81 * _giw):int(0.97 * _giw)]
+                if _gbtn.size > 0:
+                    _ghsv = cv2.cvtColor(_gbtn, cv2.COLOR_BGR2HSV)
+                    _gorange = int(
+                        np.count_nonzero(
+                            (_ghsv[:, :, 0] >= 5)
+                            & (_ghsv[:, :, 0] <= 28)
+                            & (_ghsv[:, :, 1] >= 110)
+                            & (_ghsv[:, :, 2] >= 150)
+                        )
+                    )
+                    _g_confirm_enabled = (float(_gorange) / float(_gbtn.shape[0] * _gbtn.shape[1])) >= 0.72
+            if _g_confirm_enabled:
+                logger.info("【新赛季採集行動】检测到右下【確認】已启用(橙色) -> 直接点击确认推进...")
+                self.ctx.input.click_area_rel(0.82, 0.895, 0.96, 0.955, delay_after=1.0, label="【採集行動】点击確認")
+                return True
+            # 优先按 OCR 标签定位第 1 张采集卡（兼容 1/2/3 张卡居中排版差异，绝不硬编码 0.285！）
+            _g_card = next(
+                (
+                    t for t in (ocr_targets or [])
+                    if any(k in (getattr(t, "text", "") or "") for k in ("剝取", "剥取", "探索周圍", "探索周围", "探索周", "廢棄補給", "废弃补给"))
+                    and 0.15 <= getattr(t, "center_rel", (0, 0))[0] <= 0.85
+                    and 0.55 <= getattr(t, "center_rel", (0, 0))[1] <= 0.78
+                ),
+                None,
+            )
+            if _g_card is not None:
+                gx, gy = getattr(_g_card, "center_rel", (0.39, 0.68))
+                logger.info(f"【新赛季採集行動】OCR 锁定采集卡『{_g_card.text}』({gx:.3f}, {gy-0.16:.3f}) -> 选中卡片等待确认按钮启用...")
+                self.ctx.input.click_rel(gx, max(0.30, gy - 0.16), delay_after=0.75, label="【採集行動】选中采集卡(OCR)")
+            else:
+                logger.info("【新赛季採集行動】未读到采集卡标签 -> 点击中左候选位 (0.392, 0.50) 等待确认按钮启用...")
+                self.ctx.input.click_area_rel(0.33, 0.36, 0.45, 0.65, delay_after=0.75, label="【採集行動】选中采集卡")
             return True
 
         # 新赛季首次教学悬浮气泡（中上屏 0.15<=rx<=0.65 且 0.15<=ry<=0.48 出现独立的 SPACE 提示，如「獲得的材料可以在這裡確認喔。」）
@@ -1109,9 +1260,13 @@ class SceneRouter:
             return True
         self._upper_tut_step = 0
 
-        # 新赛季「派遣支援」多页图文教学弹窗（右侧白色箭头 > 位于 x=0.955, y=0.50；翻到末页后按 ENTER/点击关闭）
-        # 严格排除篝火安全区主界面（按钮栏自带「派遣支援」字样）
-        if any(k in text_corpus for k in ("派遣支援", "派遣任务", "派遣任務")) and not any(
+        # 新赛季「派遣支援 / 料理卡牌」多页图文教学弹窗（右侧白色箭头 > 位于 x=0.955, y=0.50；翻到末页点底部白色 [× 確認] 关闭）
+        # 严格排除篝火安全区主界面（按钮栏自带「派遣支援」字样）与战斗手牌
+        _is_cooking_card_guide = (
+            any(k in text_corpus for k in ("最低菜序", "合成為最低", "合成为最低"))
+            or ("料理卡牌" in text_corpus and any(k in text_corpus for k in ("放入牌組", "放入牌组", "菜序")))
+        )
+        if (any(k in text_corpus for k in ("派遣支援", "派遣任务", "派遣任務")) or _is_cooking_card_guide) and not any(
             k in text_corpus for k in (
                 "方舟都市", "卡厄思", "戰鬥結束", "战斗结束",
                 "德朗商店", "安全區域", "安全区域", "休息", "冥想", "製作料理", "制作料理",
@@ -1144,10 +1299,34 @@ class SceneRouter:
                     logger.info("【新赛季派遣支援】教学末页底部居中白色【× 確認】-> 直接点击 (0.50, 0.905) 关闭...")
                     self.ctx.input.click_area_rel(0.43, 0.88, 0.57, 0.93, delay_after=1.0, label="【派遣支援教学】点击底部確認")
                 else:
-                    logger.info("【新赛季派遣支援】正式派遣选择页 -> 选中中间派遣卡并点击右下确认...")
-                    self.ctx.input.click_rel(0.50, 0.50, delay_after=0.4, label="【派遣支援】选中中间派遣卡")
-                    if not self.ctx.input.tap_action("confirm", delay_after=1.0, label="【派遣支援】ENTER确认"):
-                        self.ctx.input.click_area_rel(0.82, 0.89, 0.96, 0.95, delay_after=1.0, label="【派遣支援】点击右下确认")
+                    # 2026/12/25 实机取证修复：派遣支援卡片点击是「选中/取消」开关！
+                    #   旧逻辑每帧先点 (0.50, 0.50) 再按 ENTER，导致奇数帧选中→偶数帧取消选中，
+                    #   且 tap_action("confirm") 返回 True 屏蔽了右下确认按钮点击回退，引发 20 步死循环。
+                    #   改为直接检测右下【確認】按钮橙色启用态：
+                    #     - 橙色比例 >= 0.35（已选中卡片）-> 直接点击右下橙色【確認】按钮
+                    #     - 灰色禁用态（未选中卡片）    -> 只点一次中间卡片，下一帧确认变橙后再点确认
+                    confirm_enabled = False
+                    if raw_img is not None and raw_img.size > 0:
+                        ih, iw = raw_img.shape[:2]
+                        btn_roi = raw_img[int(0.89 * ih):int(0.96 * ih), int(0.81 * iw):int(0.97 * iw)]
+                        if btn_roi.size > 0:
+                            hsv_btn = cv2.cvtColor(btn_roi, cv2.COLOR_BGR2HSV)
+                            orange_px = int(
+                                np.count_nonzero(
+                                    (hsv_btn[:, :, 0] >= 5)
+                                    & (hsv_btn[:, :, 0] <= 28)
+                                    & (hsv_btn[:, :, 1] >= 110)
+                                    & (hsv_btn[:, :, 2] >= 150)
+                                )
+                            )
+                            orange_ratio = float(orange_px) / float(btn_roi.shape[0] * btn_roi.shape[1])
+                            confirm_enabled = orange_ratio >= 0.72
+                    if confirm_enabled:
+                        logger.info("【新赛季派遣支援】检测到右下【確認】已启用(橙色) -> 直接点击确认推进...")
+                        self.ctx.input.click_area_rel(0.82, 0.895, 0.96, 0.955, delay_after=1.0, label="【派遣支援】点击右下確認")
+                    else:
+                        logger.info("【新赛季派遣支援】右下【確認】为灰色禁用态 -> 先选中中间派遣卡（避免重复点击取消选中）...")
+                        self.ctx.input.click_rel(0.50, 0.50, delay_after=0.9, label="【派遣支援】选中中间派遣卡")
             return True
 
         # -------------------------------------------------------------
@@ -1521,20 +1700,38 @@ class SceneRouter:
             self._copy_hero_last_time = now
             att = self._copy_hero_attempt
             self._copy_hero_attempt += 1
-            slot = (att // 2) % 3 + 1
+            # 2026/12/25 实机取证修复（20261225-085748_DIALOG_-.png）：
+            # 与「派遣支援」「採集行動」同一根因——选人立绘是选中/取消开关，且右下【確認】未选中时为灰色禁用态
+            # （实测橙色像素=0.000，过渡残影=0.647，正式启用=0.903），同时 tap_action("confirm") 返回 True
+            # 屏蔽了鼠标点击回退，导致每帧空发 ENTER 连续 10 轮安全停止。
+            _ch_enabled = False
+            if raw_img is not None and raw_img.size > 0:
+                _cih, _ciw = raw_img.shape[:2]
+                _cbtn = raw_img[int(0.89 * _cih):int(0.96 * _cih), int(0.81 * _ciw):int(0.97 * _ciw)]
+                if _cbtn.size > 0:
+                    _chsv = cv2.cvtColor(_cbtn, cv2.COLOR_BGR2HSV)
+                    _corange = int(
+                        np.count_nonzero(
+                            (_chsv[:, :, 0] >= 5)
+                            & (_chsv[:, :, 0] <= 28)
+                            & (_chsv[:, :, 1] >= 110)
+                            & (_chsv[:, :, 2] >= 150)
+                        )
+                    )
+                    _ch_enabled = (float(_corange) / float(_cbtn.shape[0] * _cbtn.shape[1])) >= 0.72
+            if _ch_enabled:
+                logger.info("【卡牌复制 -> 选人】检测到右下【確認】已启用(橙色) -> 直接点击确认推进...")
+                self._record(state, "safety:copy_card_hero")
+                self.ctx.input.click_area_rel(0.82, 0.895, 0.96, 0.955, delay_after=1.2, label="【卡牌复制】点击右下確認")
+                return True
+            slot = att % 3 + 1
             xs = (0.245, 0.500, 0.755)
             logger.info(
-                f"【卡牌复制 -> 选人】检测到「請選擇要複製卡牌的戰鬥員」(第{att + 1}次)，"
-                f"{'单次按键' if att % 2 == 0 else '点击立绘'}选 {slot} 号位 + ENTER 确认..."
+                f"【卡牌复制 -> 选人】右下【確認】为灰色禁用态 (第{att + 1}次)，"
+                f"点击立绘选 {slot} 号位并等待确认按钮启用..."
             )
             self._record(state, "safety:copy_card_hero")
-            if att % 2 == 0:
-                if not self.ctx.input.tap_card(slot, times=1, delay_after=0.35, label=f"【卡牌复制】选{slot}号位(键{slot})"):
-                    self.ctx.input.click_rel(xs[slot - 1], 0.500, delay_after=0.45, label=f"【卡牌复制】点击{slot}号位")
-            else:
-                self.ctx.input.click_rel(xs[slot - 1], 0.500, delay_after=0.45, label=f"【卡牌复制】点击{slot}号位")
-            if not self.ctx.input.tap_action("confirm", delay_after=1.2, label="【卡牌复制】ENTER确认"):
-                self.ctx.input.click_rel(0.890, 0.880, delay_after=1.2, label="【卡牌复制】点击確認")
+            self.ctx.input.click_rel(xs[slot - 1], 0.500, delay_after=0.95, label=f"【卡牌复制】点击{slot}号位")
             return True
 
         # -------------------------------------------------------------
@@ -1812,9 +2009,12 @@ class SceneRouter:
             pass
         # L1「文字+框结构锁定」优先：稳定 UI 文字结合 YOLO 版式框直接定案
         locked = text_locked_scene(clean_corpus, yolo_boxes=yolo_boxes)
+        _story_target = str((self.config.get("main_story", {}) or {}).get("story_target", "")).strip().lower()
         # 主线/活动故事模式下，若画面含「故事/觀看故事/第N章/#0」等故事选关特征，绝不误锁为银河系灾害难度选择
+        # （例外：story_target == "season" 时，银河系灾害主地图本身就是目标入口，保留锁定以点击其【故事】节点）
         if locked is not None and locked[0] == SceneType.GALAXY_DISASTER and (
             self.config.get("mode") == "main_story"
+            and _story_target != "season"
             and any(w in clean_corpus for w in ["故事", "觀看故事", "观看故事", "第1章", "第2章", "第3章", "第4章", "#0", "#1"])
         ):
             logger.info(f"【文字锁定豁免】主线/故事模式下忽略银河系灾害误锁 ({locked[1]})，交由打分池判定...")
@@ -1915,7 +2115,10 @@ class SceneRouter:
                 return self.battle_mgr.check_battle_ended(state, raw_img=raw_img)
 
         elif res.scene == SceneType.HOME_LOBBY:
-            if self.config.get("mode") == "galaxy_disaster":
+            _story_target = str((self.config.get("main_story", {}) or {}).get("story_target", "")).strip().lower()
+            if self.config.get("mode") == "galaxy_disaster" or (
+                self.config.get("mode") == "main_story" and _story_target == "season"
+            ):
                 logger.info("【流程进度 -> 游戏大厅】检测到主界面大厅，点击右下角【银河系灾害】赛季活动横幅...")
                 banner_t = next(
                     (
@@ -1937,6 +2140,11 @@ class SceneRouter:
             return True
 
         elif res.scene == SceneType.CHAOS_SELECT:
+            _story_target = str((self.config.get("main_story", {}) or {}).get("story_target", "")).strip().lower()
+            if self.config.get("mode") == "main_story" and _story_target == "season":
+                logger.info("【流程进度 -> 赛季故事】当前在普通卡厄思分支页 -> 按 ESC 返回大厅再进赛季活动...")
+                self.ctx.input.tap_action("cancel", delay_after=1.2, label="【赛季故事】退出卡厄思分支(ESC)")
+                return True
             logger.info("【流程进度 -> 卡厄思分支】检测到分支选择界面，点击右侧【零號系統】...")
             zero_target = None
             if ocr_targets:
@@ -1948,6 +2156,11 @@ class SceneRouter:
             return True
 
         elif res.scene == SceneType.SYSTEM_ZERO_LOBBY:
+            _story_target = str((self.config.get("main_story", {}) or {}).get("story_target", "")).strip().lower()
+            if self.config.get("mode") == "main_story" and _story_target == "season":
+                logger.info("【流程进度 -> 赛季故事】当前在零号系统大厅 -> 按 ESC 返回大厅再进赛季活动...")
+                self.ctx.input.tap_action("cancel", delay_after=1.2, label="【赛季故事】退出零号系统(ESC)")
+                return True
             logger.info("【流程进度 -> 零号系统大厅】锁定右侧【法典】球形图标，点击进入法典选择...")
             codex_target = None
             if ocr_targets:
@@ -1959,6 +2172,11 @@ class SceneRouter:
             return True
 
         elif res.scene == SceneType.CODEX_SELECT:
+            _story_target = str((self.config.get("main_story", {}) or {}).get("story_target", "")).strip().lower()
+            if self.config.get("mode") == "main_story" and _story_target == "season":
+                logger.info("【流程进度 -> 赛季故事】当前在零号法典选择页 -> 按 ESC 返回大厅再进赛季活动...")
+                self.ctx.input.tap_action("cancel", delay_after=1.2, label="【赛季故事】退出法典选择(ESC)")
+                return True
             target_codex = int(self.config.get("system_zero", {}).get("target_codex", 1))
             try:
                 import json
@@ -2021,6 +2239,16 @@ class SceneRouter:
                 else:
                     self.ctx.input.click_rel(0.638, 0.868, delay_after=2.5, label="【银河系灾害】继续进行中卡厄思")
                 return True
+            # 探索度详情子页（无【進入】按钮，只有 未知區域/怪物/裝備/BOSS 统计）-> 按 ESC/点左上返回难度页
+            if (
+                any(k in text_corpus for k in ["探索度", "未知區域", "未知区域"])
+                and any(k in text_corpus for k in ["未知區域", "未知区域", "獎勵資訊", "奖励资讯", "怪物"])
+                and not any(k in text_corpus for k in ["進入", "进入"])
+            ):
+                logger.info("【流程进度 -> 银河系灾害】误入【探索度】详情子页 -> 按 ESC / 点击左上返回...")
+                if not self.ctx.input.tap_action("cancel", delay_after=1.0, label="【银河系灾害】退出探索度(ESC)"):
+                    self.ctx.input.click_rel(0.040, 0.055, delay_after=1.0, label="【银河系灾害】点击左上返回")
+                return True
             if any(k in text_corpus for k in ["難度", "难度", "探索度", "獎勵資訊", "奖励资讯", "再次觀測", "再次观测", "天上防護牆", "天上防护墙", "天上防護", "天上防护"]):
                 # 自动探测是否解锁了更高一档难度：每次从局内返回难度页时，先尝试点击当前发光圆圈正下方一格 (y + 0.108)；
                 # 若 LV 升高则继续下探，若 LV 未变（下方仍为锁🔒或已达最高档）则立刻点击【進入】开打最新最高等级！
@@ -2061,6 +2289,8 @@ class SceneRouter:
                         self._run_remove_count = 0
                         if getattr(self, "story_pusher", None) and getattr(self.story_pusher, "node_engine", None):
                             self.story_pusher.node_engine.econ.reset()
+                        if getattr(self, "story_pusher", None) is not None and cur_lv > 0:
+                            self.story_pusher.current_chaos_level = cur_lv
                     except Exception:  # noqa: BLE001
                         pass
                     enter_t2 = next((t for t in (ocr_targets or []) if getattr(t, "text", "").strip() in ("進入", "进入") and getattr(t, "center_rel", (0, 0))[0] > 0.70 and getattr(t, "center_rel", (0, 0))[1] > 0.75), None)
@@ -2099,6 +2329,8 @@ class SceneRouter:
                     self._run_remove_count = 0
                     if getattr(self, "story_pusher", None) and getattr(self.story_pusher, "node_engine", None):
                         self.story_pusher.node_engine.econ.reset()
+                    if getattr(self, "story_pusher", None) is not None and cur_lv > 0:
+                        self.story_pusher.current_chaos_level = cur_lv
                 except Exception:  # noqa: BLE001
                     pass
                 enter_t = next((t for t in (ocr_targets or []) if getattr(t, "text", "").strip() in ("進入", "进入") and getattr(t, "center_rel", (0, 0))[0] > 0.70 and getattr(t, "center_rel", (0, 0))[1] > 0.75), None)
@@ -2108,6 +2340,24 @@ class SceneRouter:
                     self.ctx.input.click_area_rel(0.72, 0.83, 0.94, 0.91, delay_after=1.6, label="【银河系灾害】難度進入")
                 return True
             if any(k in text_corpus for k in ["賽季資訊", "赛季资讯", "星雲扭曲", "星云扭曲", "銀河徽章", "银河徽章", "環境變數", "环境变量", "大龜裂", "大龟裂"]):
+                _story_target = str((self.config.get("main_story", {}) or {}).get("story_target", "")).strip().lower()
+                if self.config.get("mode") == "main_story" and _story_target == "season":
+                    logger.info("【流程进度 -> 赛季故事】检测到银河系灾害主地图，点击右上【故事】节点...")
+                    story_t = next(
+                        (
+                            t for t in (ocr_targets or [])
+                            if "故事" in (getattr(t, "text", "") or "")
+                            and 0.50 <= getattr(t, "center_rel", (0, 0))[0] <= 0.78
+                            and 0.20 <= getattr(t, "center_rel", (0, 0))[1] <= 0.42
+                        ),
+                        None,
+                    )
+                    if story_t is not None:
+                        sx, sy = getattr(story_t, "center_rel", (0.623, 0.286))
+                        self.ctx.input.click_rel(min(0.74, sx + 0.075), min(0.38, sy + 0.030), delay_after=2.0, label="【赛季卡厄思】点击故事节点")
+                    else:
+                        self.ctx.input.click_rel(0.700, 0.315, delay_after=2.0, label="【赛季卡厄思】点击故事节点")
+                    return True
                 logger.info("【流程进度 -> 银河系灾害】检测到银河系灾害主地图，点击【卡厄思】入口...")
                 chaos_t = next(
                     (
@@ -2212,6 +2462,13 @@ class SceneRouter:
         self._unknown_silent_count = _unk_n
         if _unk_n == 1 or _unk_n % 10 == 0:
             logger.warning(f"【未知画面】连续 3 帧无法确定场景（第 {_unk_n} 次）-> 零点击静默等待画面变化（绝不盲点）")
+            if raw_img is not None and getattr(raw_img, "size", 0) > 0:
+                try:
+                    import os as _os
+                    _out = _os.path.join(_os.path.dirname(_os.path.dirname(_os.path.abspath(__file__))), "fixtures_auto", "_last_unknown_tie.png")
+                    cv2.imencode(".png", raw_img)[1].tofile(_out)
+                except Exception:  # noqa: BLE001
+                    pass
         self._record(state, "safety:unknown_zero_click_wait")
         time.sleep(0.8)
         return True

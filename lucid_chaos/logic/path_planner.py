@@ -570,8 +570,13 @@ class PathPlanner:
                 inp.click_rel(0.396, 0.661, delay_after=1.0, label="【全局寻路】点击放大镜开图")
                 f0 = cap.capture()
             if not is_full_map_screen(f0):
-                logger.info("【全局寻路】未能进入全屏小地图视角，本轮回退至局部前瞻+PPO选路")
+                self._full_map_fail_streak = int(getattr(self, "_full_map_fail_streak", 0)) + 1
+                self._full_map_last_fail_ts = time.time()
+                logger.info(
+                    f"【全局寻路】未能进入全屏小地图视角 (连续失败 {self._full_map_fail_streak} 次)，本轮回退至局部前瞻+PPO选路"
+                )
                 return None
+            self._full_map_fail_streak = 0
 
             opened = True
             frames = [f0]
@@ -643,7 +648,10 @@ class PathPlanner:
                 from ..rl.run_state import LIVE_RUN_STATE
 
                 now_ts = time.time()
-                need_scan = (
+                _fail_streak = int(getattr(self, "_full_map_fail_streak", 0))
+                _fail_cd_ok = (now_ts - float(getattr(self, "_full_map_last_fail_ts", 0.0))) > 180.0
+                _allow_probe = (_fail_streak < 2) or _fail_cd_ok
+                need_scan = _allow_probe and (
                     self._full_map_dag is None
                     or self._full_map_cursor_node is None
                     or (now_ts - self._full_map_scan_ts) > 240.0

@@ -32,25 +32,62 @@ class ScreenCapture:
         self._pw_fail_streak = 0
         self._pw_logged = False
         self._mss_logged = False
+        # 复用 PrintWindow GDI 缓冲（避免每帧 CreateDC/CreateBitmap/DeleteObject 的系统调用抖动）
+        self._pw_cache = None  # tuple: (hwnd, bw, bh, hwndDC, mfcDC, saveDC, bmp)
+
+    def _release_pw_cache(self) -> None:
+        cache = self._pw_cache
+        self._pw_cache = None
+        if not cache:
+            return
+        hwnd, _bw, _bh, hwndDC, mfcDC, saveDC, bmp = cache
+        for fn in (
+            lambda: win32gui.DeleteObject(bmp.GetHandle()) if bmp is not None else None,
+            lambda: saveDC.DeleteDC() if saveDC is not None else None,
+            lambda: mfcDC.DeleteDC() if mfcDC is not None else None,
+            lambda: win32gui.ReleaseDC(hwnd, hwndDC) if hwndDC else None,
+        ):
+            try:
+                fn()
+            except Exception:
+                pass
+
+    def close(self) -> None:
+        self._release_pw_cache()
+
+    def __del__(self):
+        try:
+            self._release_pw_cache()
+        except Exception:
+            pass
+
+    def _ensure_pw_cache(self, hwnd: int, bw: int, bh: int):
+        cache = self._pw_cache
+        if cache is not None and cache[0] == hwnd and cache[1] == bw and cache[2] == bh:
+            return cache
+        self._release_pw_cache()
+        hwndDC = win32gui.GetWindowDC(hwnd)
+        if not hwndDC:
+            return None
+        mfcDC = win32ui.CreateDCFromHandle(hwndDC)
+        saveDC = mfcDC.CreateCompatibleDC()
+        bmp = win32ui.CreateBitmap()
+        bmp.CreateCompatibleBitmap(mfcDC, bw, bh)
+        saveDC.SelectObject(bmp)
+        self._pw_cache = (hwnd, bw, bh, hwndDC, mfcDC, saveDC, bmp)
+        return self._pw_cache
 
     def _capture_printwindow(self) -> Optional[np.ndarray]:
         """窗口级抓取（PrintWindow + PW_RENDERFULLCONTENT），不受前台遮挡影响。"""
         hwnd = getattr(self.window, "hwnd", None)
         if not hwnd:
             return None
-        hwndDC = None
-        saveDC = None
-        mfcDC = None
-        bmp = None
         try:
             l, t, r, b = win32gui.GetClientRect(hwnd)
             cw, ch = r - l, b - t
             if cw <= 0 or ch <= 0:
                 return None
-            # 2026/12/20 18:49 复现实锤：auto 保存帧顶部 46px 为纯白 236（标题栏「卡厄思梦境」+边框），
-            # 底部真实内容被裁 → 装备二选一页 OCR 少了「提煉/請選擇」被评 EQUIP75 走错确认键。
-            # PrintWindow(PW_RENDERFULLCONTENT) 返回的是**整窗**（1302x776，含标题栏），旧代码只分配客户区
-            # cw×ch 位图 → 错位 45px。改为按整窗外框分配位图，再用 ClientToScreen 动态偏移裁出客户区。
+            # PrintWindow(PW_RENDERFULLCONTENT) 返回整窗（含标题栏）；按整窗分配位图并用 ClientToScreen 偏移裁出客户区。
             wl, wt, wr, wb = win32gui.GetWindowRect(hwnd)
             ww, wh = max(1, wr - wl), max(1, wb - wt)
             pt = win32gui.ClientToScreen(hwnd, (0, 0))
@@ -58,16 +95,13 @@ class ScreenCapture:
             use_full = (ww >= cw and wh >= ch and 0 <= off_x and off_x + cw <= ww and 0 <= off_y and off_y + ch <= wh
                         and (ww, wh) != (cw, ch))
             bw, bh = (ww, wh) if use_full else (cw, ch)
-            hwndDC = win32gui.GetWindowDC(hwnd)
-            if not hwndDC:
+            cache = self._ensure_pw_cache(hwnd, bw, bh)
+            if cache is None:
                 return None
-            mfcDC = win32ui.CreateDCFromHandle(hwndDC)
-            saveDC = mfcDC.CreateCompatibleDC()
-            bmp = win32ui.CreateBitmap()
-            bmp.CreateCompatibleBitmap(mfcDC, bw, bh)
-            saveDC.SelectObject(bmp)
+            _, _, _, _, _, saveDC, bmp = cache
             ok = ctypes.windll.user32.PrintWindow(hwnd, saveDC.GetSafeHdc(), 2)
             if not ok:
+                self._release_pw_cache()
                 return None
             bits = bmp.GetBitmapBits(True)
             raw = np.frombuffer(bits, dtype=np.uint8).reshape(bh, bw, 4)[:, :, :3]
@@ -83,28 +117,8 @@ class ScreenCapture:
             pad_x, pad_y, vw, vh = compute_active_16_9_viewport(cw, ch)
             return out[pad_y:pad_y + vh, pad_x:pad_x + vw]
         except Exception:
+            self._release_pw_cache()
             return None
-        finally:
-            try:
-                if bmp is not None:
-                    win32gui.DeleteObject(bmp.GetHandle())
-            except Exception:
-                pass
-            try:
-                if saveDC is not None:
-                    saveDC.DeleteDC()
-            except Exception:
-                pass
-            try:
-                if mfcDC is not None:
-                    mfcDC.DeleteDC()
-            except Exception:
-                pass
-            try:
-                if hwndDC:
-                    win32gui.ReleaseDC(hwnd, hwndDC)
-            except Exception:
-                pass
 
     def capture(self) -> Optional[np.ndarray]:
         """

@@ -221,6 +221,9 @@ TEXT_LOCK_RULES = (
     ((("難度", "难度", "探索度", "獎勵資訊", "奖励资讯", "再次觀測", "再次观测"),
       ("進入", "进入")), SceneType.GALAXY_DISASTER,
      "银河系灾害难度选择 -> 点击右下【進入】"),
+    # 银河系灾害探索度详情子页（含 探索度 + 未知區域/怪物/獎勵資訊，无 進入 -> 返回上一层）
+    ((("探索度",), ("未知區域", "未知区域", "獎勵資訊", "奖励资讯", "怪物")), SceneType.GALAXY_DISASTER,
+     "银河系灾害探索度详情 -> 按ESC/点左上返回"),
     # 银河系灾害主地图（雪上凝結 / 關於不朽的假說主界面：含 賽季資訊/星雲扭曲/銀河徽章/環境變數 -> 点击【卡厄思】）
     ((("雪上凝結", "雪上凝结", "雪凝", "關於不朽的假說", "关于不朽的假说", "不朽的假說", "不朽的假说", "播種進化", "播种进化", "銀河系災害", "银河系灾害", "銀河系害"),
       ("賽季資訊", "赛季资讯", "星雲扭曲", "星云扭曲", "銀河徽章", "银河徽章", "環境變數", "环境变量", "大龜裂", "大龟裂")), SceneType.GALAXY_DISASTER,
@@ -250,9 +253,13 @@ TEXT_LOCK_RULES = (
     ((("探索結果", "探索结果", "戰鬥失敗", "战斗失败", "信號消失", "信号消失"),
       ("下一步", "ENTER", "無新發現", "无新发现", "探索度")), SceneType.SETTLEMENT_LOOT,
      "探索结果/战斗失败结算 -> 按 ENTER / 点击右下【下一步】"),
-    # 主线/活动故事选关地图与抽屉详情（含 故事 + 觀看故事/重新觀看/重新挑戰 -> 必须在 GALAXY_DISASTER/HOME_LOBBY 之后，防误锁大厅或活动页）
+    # 主线/活动故事选关地图与抽屉详情（含 故事 + 觀看故事/重新觀看/重新挑戰/委託人資訊/贏得戰鬥/第X章/戰鬥任務/卡厄思觀測結果/播種進化 -> 必须在 GALAXY_DISASTER/HOME_LOBBY 之后，防误锁大厅或活动页）
     ((("故事",),
-      ("觀看故事", "观看故事", "重新觀看", "重新观看", "重新挑戰", "重新挑战")),
+      ("觀看故事", "观看故事", "重新觀看", "重新观看", "重新挑戰", "重新挑战",
+       "委託人資訊", "委托人资讯", "贏得戰鬥", "赢得战斗", "回合內取得", "回合内取得",
+       "第1章", "第2章", "第3章", "第4章", "第5章", "第6章", "第7章", "第8章", "第9章",
+       "戰鬥任務", "战斗任务", "卡厄思觀測結果", "卡厄思觀測结果", "卡厄思观测结果",
+       "播種進化", "播种进化", "假設驗證", "假设验证", "假設證")),
      SceneType.STAGE_MAP,
      "故事选关地图/抽屉 -> 交给 StoryPusher 处理选关与抽屉"),
 )
@@ -266,13 +273,17 @@ def text_locked_scene(text_corpus: str, yolo_boxes: list = None):
     若传入 YOLO 检测框 `yolo_boxes`，则先校验界面版式结构（例如 hero_assign_row / card_choice /
     camp_action_btn）与文字规则是否一致，防止 OCR 错字把卡组选牌/领奖分配劫持到选人或战斗。
     """
+    import re
     from ..core.text_match import lock_hit
     corpus = text_corpus or ""
-    # 彻底过滤掉可能残留在 text_corpus 中的 bot 自身调试信息 / 路由标签
+    # 2026/12/25 实机取证（20261225-100235_EQUIP_SELECTION_stuck6）：
+    # 战斗手牌「提煉匣」命中装备底栏锁规则里的「提煉」，直接把整场战斗劫持成获得装备分配空转 17 轮！
+    # 先剥离「提煉匣」再参与 L1 锁定，并忽略残留的调试标签。
     tokens = [
-        t for t in corpus.split(" ")
+        re.sub(r"提[煉炼烦練]匣", "", t) for t in corpus.split(" ")
         if t and "路由" not in t and not (t.startswith("【") and ("分" in t or "%" in t or "％" in t))
     ]
+    tokens = [t for t in tokens if t]
     boxes = yolo_boxes or []
     has_hero_assign_rows = sum(1 for b in boxes if getattr(b, "cls_name", "") == "hero_assign_row" and getattr(b, "conf", 0.0) >= 0.55) >= 2
     has_card_choices = any(getattr(b, "cls_name", "") == "card_choice" and getattr(b, "conf", 0.0) >= 0.50 for b in boxes)
@@ -300,8 +311,17 @@ def text_locked_scene(text_corpus: str, yolo_boxes: list = None):
                 continue
             if scene in (SceneType.EPIPHANY_CARDS, SceneType.BATTLE) and has_hero_assign_rows:
                 continue
+            if scene == SceneType.STAGE_MAP and (
+                any(w in corpus for w in ("MVP", "下一個任務", "下一个任务"))
+                or bool(re.search(r"\+\d+\s*[（(]\s*\d+\s*/\s*\d+", corpus))
+            ):
+                continue
             if scene == SceneType.EPIPHANY_CARDS and any(
-                w in corpus for w in ("領取卡牌", "领取卡牌", "欲領取", "欲领取", "摆欲领取")
+                w in corpus for w in (
+                    "領取卡牌", "领取卡牌", "欲領取", "欲领取", "摆欲领取",
+                    "想要消滅", "想要消灭", "想要消减", "想要消減", "想消",
+                    "欲消滅", "欲消灭", "欲捨棄", "欲舍弃", "想要捨棄", "想要舍弃",
+                )
             ):
                 continue
             if scene == SceneType.BATTLE and has_camp_btns:

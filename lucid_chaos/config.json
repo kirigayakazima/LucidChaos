@@ -1,8 +1,8 @@
 {
-  "mode": "galaxy_disaster",
+  "mode": "main_story",
   "run_control": {
-    "run_mode": "single",
-    "max_runs": 1,
+    "run_mode": "loop",
+    "max_runs": 0,
     "_note": "run_mode: 'single'=非循环模式(打完1局自动退出), 'loop'=循环模式(达到 max_runs 局上限后退出，0=不限)"
   },
   "overlay": {
@@ -62,11 +62,13 @@
     "allow_crystal_refill": false
   },
   "main_story": {
+    "story_target": "season",
     "auto_skip_dialog": true,
     "boss_action": "auto",
-    "battle_action": "smart",
+    "battle_action": "native_auto",
+    "smart_min_level": 110,
     "_boss_action_note": "advisor=参谋长模式(BOSS战不自动点击，仅实时出牌/机制浮窗建议交由主人手动); auto=自动出牌; pause=暂停等待手动",
-    "_battle_action_note": "native_auto=原生AUTO托管(旧); smart=脚本按战术序列接管出牌(回AP→叠剑穗/凝聚→清手牌合体→明灭剑斩杀)，2026/12/19 LV130调优启用",
+    "_battle_action_note": "native_auto=原生AUTO托管(旧); smart=脚本按战术序列接管出牌(低于 smart_min_level 且原生AUTO未锁时自动走原生AUTO提速)",
     "auto_speed": true
   },
   "reroll": {
@@ -229,7 +231,7 @@
   "system": {
     "background_mode": true,
     "ocr_confidence": 0.85,
-    "action_delay_multiplier": 0.6,
+    "action_delay_multiplier": 0.35,
     "watchdog_timeout_seconds": 45
   },
   "logging": {

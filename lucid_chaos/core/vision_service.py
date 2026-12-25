@@ -25,6 +25,7 @@ from collections import OrderedDict
 class VisionService:
     def __init__(self, template_dir: Optional[str] = None):
         self._ocr_engine = RapidOCR()
+        self._enable_dml_acceleration(self._ocr_engine)
         # OCR 结果缓存（性能）：改造前 `self.ocr` 是裸 RapidOCR，没有任何缓存，
         # 而各个 handler 会对**同一帧**反复调 locate_text（每次都是一次完整 OCR，约 1.4s/次）：
         #   handle_stage_map: 進入 + 进入                       -> 2 次
@@ -40,6 +41,44 @@ class VisionService:
         self.templates: Dict[str, np.ndarray] = {}
         if self.template_dir and os.path.exists(self.template_dir):
             self._load_templates()
+
+    @staticmethod
+    def _enable_dml_acceleration(engine) -> None:
+        """
+        将 RapidOCR 的检测/方向子模型切换到 DirectML GPU 加速（如环境可用）。
+        实测 RTX 4070：det+cls 走 DML、rec 留 CPU（动态宽度批量），整帧 OCR 从 522ms 降至 238ms (2.2x)。
+        任何异常均静默回退 CPU，不影响稳定性。
+        """
+        try:
+            import onnxruntime as ort
+            if "DmlExecutionProvider" not in ort.get_available_providers():
+                return
+            import logging
+            _log = logging.getLogger("VisionService")
+            enabled_parts = []
+            for part in ("text_detector", "text_cls"):
+                sub = getattr(engine, part, None)
+                infer_obj = getattr(sub, "infer", None) if sub is not None else None
+                sess = getattr(infer_obj, "session", None) if infer_obj is not None else None
+                model_path = getattr(sess, "_model_path", None) if sess is not None else None
+                if not model_path:
+                    continue
+                opts = ort.SessionOptions()
+                opts.log_severity_level = 4
+                opts.enable_mem_pattern = False
+                opts.execution_mode = ort.ExecutionMode.ORT_SEQUENTIAL
+                new_sess = ort.InferenceSession(
+                    str(model_path),
+                    sess_options=opts,
+                    providers=["DmlExecutionProvider", "CPUExecutionProvider"],
+                )
+                if "DmlExecutionProvider" in new_sess.get_providers():
+                    infer_obj.session = new_sess
+                    enabled_parts.append(part)
+            if enabled_parts:
+                _log.info(f"【OCR加速】已启用 DirectML GPU 加速: {', '.join(enabled_parts)} (rec 保持 CPU)")
+        except Exception:  # noqa: BLE001
+            pass
 
     # ---------------- OCR（带内容缓存） ----------------
     @staticmethod

@@ -160,22 +160,45 @@ class YoloVisionEngine:
                 logger.warning(f"onnxruntime unavailable, YoloVisionEngine disabled: {e}")
                 return
 
-            opts = ort.SessionOptions()
-            opts.intra_op_num_threads = 2
-            opts.inter_op_num_threads = 1
+            avail = set(ort.get_available_providers())
+            use_dml = "DmlExecutionProvider" in avail
+            if use_dml:
+                providers = ["DmlExecutionProvider", "CPUExecutionProvider"]
+            else:
+                providers = ["CPUExecutionProvider"]
+
+            def _make_opts(dml: bool):
+                o = ort.SessionOptions()
+                o.log_severity_level = 3
+                o.intra_op_num_threads = 2
+                o.inter_op_num_threads = 1
+                if dml:
+                    o.enable_mem_pattern = False
+                    o.execution_mode = ort.ExecutionMode.ORT_SEQUENTIAL
+                return o
+
+            def _open_session(model_path: Path):
+                if use_dml:
+                    try:
+                        return ort.InferenceSession(
+                            str(model_path), sess_options=_make_opts(True), providers=providers
+                        )
+                    except Exception as _e:
+                        logger.warning(f"DML load failed for {model_path.name}, falling back to CPU: {_e}")
+                return ort.InferenceSession(
+                    str(model_path), sess_options=_make_opts(False), providers=["CPUExecutionProvider"]
+                )
 
             cls_onnx = self.weights_dir / "scene_cls_yolo11n.onnx"
             cls_meta = self.weights_dir / "scene_cls_meta.json"
             if cls_onnx.exists() and cls_meta.exists():
                 try:
                     self._cls_meta = json.loads(cls_meta.read_text(encoding="utf-8"))
-                    self._cls_sess = ort.InferenceSession(
-                        str(cls_onnx), sess_options=opts, providers=["CPUExecutionProvider"]
-                    )
+                    self._cls_sess = _open_session(cls_onnx)
                     self._cls_in = self._cls_sess.get_inputs()[0].name
                     logger.info(
                         f"Loaded YOLO11n-cls ({len(self._cls_meta.get('classes', []))} classes, "
-                        f"val_top1={self._cls_meta.get('val_top1')})"
+                        f"val_top1={self._cls_meta.get('val_top1')}, provider={self._cls_sess.get_providers()[0]})"
                     )
                 except Exception as e:
                     logger.warning(f"Failed loading YOLO11n-cls: {e}")
@@ -186,13 +209,11 @@ class YoloVisionEngine:
             if det_onnx.exists() and det_meta.exists():
                 try:
                     self._det_meta = json.loads(det_meta.read_text(encoding="utf-8"))
-                    self._det_sess = ort.InferenceSession(
-                        str(det_onnx), sess_options=opts, providers=["CPUExecutionProvider"]
-                    )
+                    self._det_sess = _open_session(det_onnx)
                     self._det_in = self._det_sess.get_inputs()[0].name
                     logger.info(
                         f"Loaded YOLO11n-det ({len(self._det_meta.get('classes', []))} UI classes, "
-                        f"mAP50={self._det_meta.get('map50')})"
+                        f"mAP50={self._det_meta.get('map50')}, provider={self._det_sess.get_providers()[0]})"
                     )
                 except Exception as e:
                     logger.warning(f"Failed loading YOLO11n-det: {e}")

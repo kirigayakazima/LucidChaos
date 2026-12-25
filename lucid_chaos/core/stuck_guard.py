@@ -141,12 +141,16 @@ class GlobalStuckGuard:
             self._repeat_action = 0
         self._last_action = action
 
-        # 更新 A↔B 振荡死循环检测窗口（排除正常战斗观战与慢场景对白）
+        # 更新 A↔B 振荡死循环检测窗口（排除正常战斗观战、慢场景对白与 pre-route 剧情推进/调查）
         if action and route not in self.slow_routes and route != "战斗中":
             # 去掉随机抖动像素坐标，保留语义标签（如 "【梦境模式】点击治療中心"）
             parts = action.split(" ", 1)
             action_key = parts[1].strip() if len(parts) > 1 and parts[1].strip() else action
-            self._osc_window.append((route, action_key))
+            if action_key.startswith(("【剧情】推进台词", "【剧情】Z尝试跳过", "【剧情跳过】", "【剧情调查】")):
+                if not same:
+                    self._osc_window.clear()
+            else:
+                self._osc_window.append((route, action_key))
             if len(self._osc_window) > 20:
                 self._osc_window.pop(0)
             if self.stop and len(self._osc_window) >= 20 and 2 <= len(set(self._osc_window)) <= 3 and 4 not in self._episode_done:

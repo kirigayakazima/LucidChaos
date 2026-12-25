@@ -29,7 +29,7 @@ class InputController:
         scale = max(0.25, min(2.0, float(getattr(self, "delay_scale", 1.0))))
         eff = delay_after * scale
         if scale < 1.0:
-            eff = max(min(delay_after, 0.12), eff)
+            eff = max(min(delay_after, 0.08), eff)
         time.sleep(eff)
 
     @staticmethod

@@ -144,9 +144,48 @@ class StageMapDetector:
         if badge_candidates:
             badge_candidates.sort(key=lambda item: abs(item[3] - 0.50))
             best = badge_candidates[0]
-            btn_cx = int(best[0] - 15 * scale)
-            btn_cy = int(best[1] + 20 * scale)
+            btn_cx = max(0, min(w - 1, int(best[0] - 15 * scale)))
+            btn_cy = max(0, min(h - 1, int(best[1] + 20 * scale)))
             return (btn_cx, btn_cy, (btn_cx / max(1, w), btn_cy / max(1, h)))
+
+        # -------------------------------------------------------------
+        # Tier 1.5: Season Story Combat Mission Card (B01..B15 with glowing ▶ border)
+        # 2026/12/25 实测 (104811 & 104222)：
+        #   - 未通关已解锁 B 关 (B06/B10): gold_border=52~73, body_V=67.8~76.3, gold_stars=0
+        #   - 已通关3星 B 关 (B08/B09):     gold_border=0,     body_V=43.2~68.2, gold_stars=167~184
+        #   - 未解锁锁定 B 关 (B07):       gold_border=0,     body_V=208.3,     gold_stars=0
+        # -------------------------------------------------------------
+        if ocr_targets:
+            import re as _re
+            _hsv_full = cv2.cvtColor(unmasked_img, cv2.COLOR_BGR2HSV)
+            _gold_min = max(15, int(20 * (scale ** 2)))
+            _star_max = max(25, int(40 * (scale ** 2)))
+            b_candidates = []
+            for t in ocr_targets:
+                _txt = (getattr(t, "text", "") or "").strip().upper()
+                if not _re.match(r"^B\d{2}", _txt):
+                    continue
+                _rx, _ry = getattr(t, "center_rel", (0.0, 0.0))
+                if not (0.20 < _ry < 0.85 and 0.03 < _rx < 0.96):
+                    continue
+                gx1, gx2 = int(max(0, (_rx + 0.012) * w)), int(min(w, (_rx + 0.042) * w))
+                gy1, gy2 = int(max(0, (_ry - 0.045) * h)), int(min(h, (_ry + 0.045) * h))
+                g_hsv = _hsv_full[gy1:gy2, gx1:gx2]
+                gold_border = int(np.count_nonzero(cv2.inRange(g_hsv, np.array([12, 80, 170]), np.array([35, 255, 255])))) if g_hsv.size else 0
+                bx1, bx2 = int(max(0, (_rx - 0.08) * w)), int(min(w, (_rx - 0.01) * w))
+                by1, by2 = int(max(0, (_ry - 0.03) * h)), int(min(h, (_ry + 0.03) * h))
+                b_hsv = _hsv_full[by1:by2, bx1:bx2]
+                body_v = float(b_hsv[:, :, 2].mean()) if b_hsv.size else 255.0
+                sx1, sx2 = int(max(0, (_rx - 0.16) * w)), int(min(w, (_rx - 0.07) * w))
+                sy1, sy2 = int(max(0, (_ry - 0.005) * h)), int(min(h, (_ry + 0.045) * h))
+                s_hsv = _hsv_full[sy1:sy2, sx1:sx2]
+                gold_stars = int(np.count_nonzero(cv2.inRange(s_hsv, np.array([14, 100, 180]), np.array([34, 255, 255])))) if s_hsv.size else 0
+                if gold_border >= _gold_min and body_v < 145.0 and gold_stars < _star_max:
+                    b_candidates.append((_txt, int(_rx * w), int(_ry * h), (_rx, _ry), gold_border))
+            if b_candidates:
+                b_candidates.sort(key=lambda x: x[3][0])
+                _txt, _cx, _cy, _rel, _gb = b_candidates[0]
+                return (_cx, _cy, _rel)
 
         # -------------------------------------------------------------
         # Tier 2: Observation / Search Stage (🔍 or '進行觀測')
@@ -158,7 +197,9 @@ class StageMapDetector:
                 cx = getattr(t, "center", (0, 0))[0]
                 cy = getattr(t, "center", (0, 0))[1]
                 cy_rel = getattr(t, "center_rel", (0, 0))[1]
-                if any(k in text for k in ["觀測", "观测", "進行觀測", "进行观测"]) and 0.20 < cy_rel < 0.85:
+                if any(k in text for k in ["觀測", "观测", "進行觀測", "进行观测"]) and not any(
+                    bad in text for bad in ["觀測結果", "观测结果", "觀測结果", "卡厄思觀測", "卡厄思观测"]
+                ) and 0.20 < cy_rel < 0.85:
                     if mask_cleared[cy, cx] == 0:
                         return (t.center[0], t.center[1], t.center_rel)
 

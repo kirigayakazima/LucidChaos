@@ -220,6 +220,8 @@ class ScenePoolClassifier:
         if best_score >= self.min_threshold:
             self._last_stable_scene = SceneType.UNKNOWN
             self._jitter_count = 0
+            logger.info(f"【低分差门控】{best_scene.value}({best_score:.1f}) vs {second_scene.value}({second_score:.1f}) "
+                        f"margin={margin:.1f} < {self.min_margin:.1f} -> 回落 UNKNOWN")
             return SceneResult(
                 scene=SceneType.UNKNOWN,
                 confidence=best_score,

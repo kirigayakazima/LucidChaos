@@ -2339,11 +2339,13 @@ class NodeDecisionEngine:
         #        只有配置显式 preferred_action="meditation" 才在未知时冥想，且记录警告。
         camp_cfg = (self.config or {}).get("camp", {}) or {}
         pref = str(camp_cfg.get("preferred_action", "auto")).strip().lower()
-        # 冥想可用 = 读到「冥想」且该按钮附近没有「無法使用/无法使用」（实测不可用时 OCR 为 `冥想 無法使用`）
+        # 冥想可用 = 读到「冥想」且该按钮附近没有「無法使用/无法使用」，且费用可负担（非红字缺钱）
+        _camp_ocr = self._ocr_targets(raw_img, state)
         has_meditation = False
+        med_unaffordable_reason = ""
         if any(w in text_corpus for w in ("冥想",)):
             med_targets = [
-                t for t in self._ocr_targets(raw_img, state)
+                t for t in _camp_ocr
                 if "冥想" in (getattr(t, "text", "") or "")
             ]
             if med_targets:
@@ -2353,10 +2355,59 @@ class NodeDecisionEngine:
                         abs(getattr(o, "center_rel", (9, 9))[0] - getattr(t, "center_rel", (0, 0))[0]) <= 0.12
                         and 0.0 < (getattr(o, "center_rel", (9, 9))[1] - getattr(t, "center_rel", (0, 0))[1]) <= 0.10
                         and any(w in (getattr(o, "text", "") or "") for w in ("無法使用", "无法使用"))
-                        for o in self._ocr_targets(raw_img, state)
+                        for o in _camp_ocr
                     )
                     for t in med_targets
                 )
+                # 2026/12/25 实机取证修复：新赛季营地「冥想 160」在金币仅 18 时数字标红，无「無法使用」字样，
+                # 旧逻辑死点 (0.82, 0.59) 无限卡死。补上费用/红字可负担性判断。
+                if has_meditation:
+                    mt = med_targets[0]
+                    mx, my = getattr(mt, "center_rel", (0.82, 0.58))
+                    med_cost = None
+                    cost_target = None
+                    for o in _camp_ocr:
+                        otxt = (getattr(o, "text", "") or "").strip().replace(",", "")
+                        ox, oy = getattr(o, "center_rel", (9, 9))
+                        if abs(ox - mx) <= 0.10 and 0.0 < (oy - my) <= 0.09 and otxt.isdigit():
+                            med_cost = int(otxt)
+                            cost_target = o
+                            break
+                    cur_gold = None
+                    for o in _camp_ocr:
+                        otxt = (getattr(o, "text", "") or "").strip().replace(",", "")
+                        ox, oy = getattr(o, "center_rel", (9, 9))
+                        if 0.64 <= ox <= 0.78 and 0.02 <= oy <= 0.09 and otxt.isdigit():
+                            cur_gold = int(otxt)
+                            break
+                    if cur_gold is None and hasattr(self, "econ"):
+                        _eg = getattr(self.econ, "gold", None)
+                        if isinstance(_eg, int) and _eg > 0:
+                            cur_gold = _eg
+                    if med_cost is not None and cur_gold is not None and cur_gold < med_cost:
+                        has_meditation = False
+                        med_unaffordable_reason = f"金币不足 ({cur_gold} < {med_cost})"
+                    elif cost_target is not None and raw_img is not None and raw_img.size > 0:
+                        _ih, _iw = raw_img.shape[:2]
+                        _cx, _cy = getattr(cost_target, "center_rel", (0.827, 0.621))
+                        _x1 = max(0, int((_cx - 0.03) * _iw))
+                        _x2 = min(_iw, int((_cx + 0.03) * _iw))
+                        _y1 = max(0, int((_cy - 0.022) * _ih))
+                        _y2 = min(_ih, int((_cy + 0.022) * _ih))
+                        _croi = raw_img[_y1:_y2, _x1:_x2]
+                        if _croi.size > 0:
+                            _chsv = cv2.cvtColor(_croi, cv2.COLOR_BGR2HSV)
+                            _red_px = int(
+                                np.count_nonzero(
+                                    ((_chsv[:, :, 0] <= 12) | (_chsv[:, :, 0] >= 165))
+                                    & (_chsv[:, :, 1] >= 100)
+                                    & (_chsv[:, :, 2] >= 130)
+                                )
+                            )
+                            _red_ratio = float(_red_px) / float(_croi.shape[0] * _croi.shape[1])
+                            if _red_ratio >= 0.035:
+                                has_meditation = False
+                                med_unaffordable_reason = f"价格标红(不可负担, red={_red_ratio:.2%})"
             else:
                 # 无坐标文本（纯 corpus）时退回旧判据：出现「冥想」且全局没有「無法使用」
                 has_meditation = not any(w in text_corpus for w in ("無法使用", "无法使用"))
@@ -2377,14 +2428,23 @@ class NodeDecisionEngine:
             elif pref == "auto" and hp_known:
                 # 只有**确证** HP>=50% 才优先冥想降压；未知一律不冥想
                 want_meditate = hp >= 0.5
+        elif med_unaffordable_reason:
+            logger.info(f"【篝火区】检测到【冥想】不可负担 ({med_unaffordable_reason}) -> 跳过冥想，改走免费休息！")
         elif hp_known and hp < 0.5:
             logger.warning(f"【篝火区】HP 偏低 ({hp_str}) 且未读到可用的冥想选项 -> 选择免费休息回血")
 
         if want_meditate:
-            logger.info(f"【篝火区】优先【冥想】降低压力 (HP={hp_str}, 配置={pref}) -> 点击冥想 (0.82, 0.59)...")
-            if not self.ctx.input.click_rel(0.82, 0.59, delay_after=1.2, label="【营地】冥想(降压力)"):
-                self.ctx.input.click_area_rel(0.74, 0.52, 0.92, 0.65, delay_after=1.2, label="【营地】冥想")
-            return True
+            _med_fails = int(getattr(self, "_camp_meditate_fails", 0))
+            if _med_fails >= 2:
+                self._camp_meditate_fails = 0
+                logger.warning("【篝火区】连续 2 次点击【冥想】仍停留在营地（可能费用不足/弹窗未响）-> 强制回退免费休息 [1]！")
+            else:
+                self._camp_meditate_fails = _med_fails + 1
+                logger.info(f"【篝火区】优先【冥想】降低压力 (HP={hp_str}, 配置={pref}, 第{_med_fails + 1}次) -> 点击冥想 (0.82, 0.59)...")
+                if not self.ctx.input.click_rel(0.82, 0.59, delay_after=1.2, label="【营地】冥想(降压力)"):
+                    self.ctx.input.click_area_rel(0.74, 0.52, 0.92, 0.65, delay_after=1.2, label="【营地】冥想")
+                return True
+        self._camp_meditate_fails = 0
         if pref == "meditation" and not has_meditation:
             logger.warning("【篝火区】配置要求冥想，但本帧未读到可用的冥想选项 -> 保守回退免费休息")
         elif pref == "auto" and has_meditation and not hp_known:

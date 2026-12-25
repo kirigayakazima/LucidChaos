@@ -220,11 +220,13 @@ class ChaosOrchestrator:
             #    实机：对白/事件页 CTRL 位于 (rx≈0.904, ry≈0.147) —— 不是旧代码假设的 ry≈0.03~0.08；
             #    难度选择页同位置读到的是 "2,101" 而非 CTRL。
             ctrl_seen = False
+            ctrl_ry = 0.0
             for t in (getattr(game_state, "targets", None) or []):
                 tx = (getattr(t, "text", "") or "").upper()
                 rx, ry = getattr(t, "center_rel", (0.0, 1.0))
                 if "CTRL" in tx and rx >= 0.80 and ry <= 0.22:
                     ctrl_seen = True
+                    ctrl_ry = float(ry)
                     break
             if not ctrl_seen:
                 # state.targets 漏读时，对右上角做一次小 ROI OCR 复核（只读，无动作）
@@ -235,13 +237,20 @@ class ChaosOrchestrator:
                         for t in (self.ctx.vision.locate_all_texts(z, min_score=0.2, ocr_kwargs={"text_score": 0.28, "box_thresh": 0.3}) or []):
                             if "CTRL" in (getattr(t, "text", "") or "").upper():
                                 ctrl_seen = True
+                                # t.center_rel is relative to roi (0..0.22*h)
+                                ctrl_ry = float(getattr(t, "center_rel", (0.0, 0.35))[1]) * 0.22
                                 break
                 except Exception:  # noqa: BLE001
                     pass
             if not ctrl_seen:
                 return
-            # ② 金色高亮带（实机点亮时 CTRL 图标在 rx 0.875~0.93, ry 0.10~0.19，金色像素 116~146；未点亮 0~4）
-            crop = img[int(0.10 * h):int(0.19 * h), int(0.875 * w):int(0.93 * w)]
+            # ② 金色高亮带：按实际 OCR 到的 CTRL 标签纵坐标自适应（战斗 ry≈0.08 -> 图标 0.02..0.09；
+            #    剧情/事件 ry≈0.15 -> 图标 0.09..0.19），修复旧版写死 0.10..0.19 把战斗 2X 反复关掉的 Bug！
+            if ctrl_ry > 0.0 and ctrl_ry <= 0.105:
+                cy1, cy2 = int(0.020 * h), int(0.090 * h)
+            else:
+                cy1, cy2 = int(0.100 * h), int(0.190 * h)
+            crop = img[cy1:cy2, int(0.870 * w):int(0.930 * w)]
             if crop.size == 0:
                 return
             hsv = cv2.cvtColor(crop, cv2.COLOR_BGR2HSV)
@@ -253,7 +262,10 @@ class ChaosOrchestrator:
             fails = getattr(self, "_speed_2x_fails", 0)
             if fails >= 4:
                 return
+            if now - float(getattr(self.ctx, "_last_speed_2x_ts", 0.0) or 0.0) < 3.0:
+                return
             self._speed_2x_last_ts = now
+            self.ctx._last_speed_2x_ts = now
             self._speed_2x_fails = fails + 1
             logger.info(f"【全局2X】右上角 CTRL 图标已确认，金色像素={gold}（<{lit_threshold} 未点亮）-> 按 CTRL 激活 2 倍速 [{route_name}]")
             self.ctx.input.tap_action("toggle_speed", delay_after=0.25, label="【全局2X】CTRL激活倍速")
@@ -335,10 +347,41 @@ class ChaosOrchestrator:
         # Capture & Observe
         img = self.ctx.capture.capture()
         if img is None:
-            time.sleep(0.5)
+            time.sleep(0.25)
             return
 
-        # 一帧只做一次观测：FrameContext 收拢 OCU 结果 + 共用模板库 + 亮度归一化副本，
+        # OK-script 风格【YOLO-First 极速短路】（<2ms GPU，跳过 240ms 全屏 OCR）：
+        # 仅在局内原生 AUTO 已点亮且当前难度不需要 smart 接管时启用，零 OCR 高频观战，
+        # 一旦画面切出战斗（胜利/灵光/弹窗）立刻回落正常 OCR 流程。
+        if (
+            self.mode in ("main_story", "system_zero", "galaxy_disaster")
+            and self._in_active_run
+            and getattr(self, "story_pusher", None) is not None
+        ):
+            try:
+                _sp = self.story_pusher
+                _eff_lv = int(getattr(_sp, "current_chaos_level", 0) or 0)
+                _min_lv = int(getattr(_sp, "smart_min_level", 0) or 0)
+                _smart_active = (
+                    getattr(_sp, "battle_action", "native_auto") == "smart"
+                    and not (_min_lv > 0 and 0 < _eff_lv < _min_lv)
+                )
+                if not _smart_active and _sp.battle_mgr.inspect_auto_battle_status(img) == "ACTIVE":
+                    from ..core.yolo_vision import YOLO_VISION
+                    _yp = YOLO_VISION.predict_scene(img) if YOLO_VISION.is_cls_ready else None
+                    if _yp is not None and _yp.scene_name == "BATTLE" and float(_yp.prob) >= 0.70:
+                        now_f = time.time()
+                        if now_f - self._last_log_time > 4.0:
+                            logger.info(
+                                f"【极速观战】YOLO-First 直通 ({_yp.scene_name} {_yp.prob:.0%}，AUTO 已亮，跳过 OCR)"
+                            )
+                            self._last_log_time = now_f
+                        time.sleep(0.45)
+                        return
+            except Exception:  # noqa: BLE001
+                pass
+
+        # 一帧只做一次观测：FrameContext 收拢 OCR 结果 + 共用模板库 + 亮度归一化副本，
         # observer 直接复用其中的 targets（不再重复 OCR）。
         frame = FrameContext.from_image(img, ocr=self.ctx.vision)
         game_state = self.ctx.observer.observe_frame(frame)
