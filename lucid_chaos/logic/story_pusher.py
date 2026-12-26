@@ -1036,18 +1036,37 @@ class StoryPusher:
                 logger.warning("【战斗护栏】检测到戰鬥員列表界面（非战斗误路由）-> 拒绝出牌，按 ESC 返回...")
                 self.ctx.input.tap_action("cancel", delay_after=1.2, label="【战斗员列表】返回(ESC)")
                 return True
-            _has_hand_hud = bool(re.search(r"\b\d{1,2}\s*/\s*10\b", text_corpus))
-            _battle_evidence = _has_hand_hud or (
+            _has_hand_hud = bool(re.search(r"(?<!\d)\d{1,2}\s*/\s*10(?!\d)", text_corpus))
+            _has_hp_and_hud = bool(re.search(r"\b\d{3,5}\s*/\s*\d{3,5}\b", text_corpus)) and any(
+                h in text_corpus.upper() for h in ("EP", "F1", "F2", "F3", "CTRL")
+            )
+            _battle_evidence = _has_hand_hud or _has_hp_and_hud or (
                 "SPACE" not in text_corpus.upper()
                 and any(k in text_corpus for k in (
                     "回合", "結束", "结束", "手牌", "費用", "费用", "點數", "点数",
                     "攻擊", "攻击", "技能", "強化", "强化", "EP", "連鎖", "连锁", "自動", "自动",
+                    "片鱗", "片鳞", "明滅", "明灭", "水護盾", "水护盾", "盛放", "泛濫", "泛滥",
+                    "綻放", "绽放", "傷口", "伤口", "凱爾肯", "劍穗", "剑穗",
                 ))
             )
             if not _battle_evidence:
-                logger.warning(f"【战斗护栏】画面缺少战斗证据（无 HP/手牌计数/回合文本）-> 拒绝出牌，等待下一帧...")
+                _no_ev = int(getattr(self, "_no_ev_streak", 0)) + 1
+                self._no_ev_streak = _no_ev
+                logger.warning(f"【战斗护栏】画面缺少战斗证据（无 HP/手牌计数/回合文本，连续 {_no_ev} 帧）-> 拒绝出牌，等待下一帧...")
+                if _no_ev == 3 and raw_img is not None and raw_img.size > 0:
+                    try:
+                        import os as _os
+                        _out = _os.path.join(_os.path.dirname(_os.path.dirname(_os.path.abspath(__file__))), "fixtures_auto", "_last_battle_no_ev.png")
+                        cv2.imencode(".png", raw_img)[1].tofile(_out)
+                    except Exception:  # noqa: BLE001
+                        pass
+                if _no_ev >= 5:
+                    self._no_ev_streak = 0
+                    logger.warning("【战斗护栏】连续 5 帧无战斗证据 -> 交回外层安全/卡死守卫处理，避免死等...")
+                    return False
                 time.sleep(0.6)
                 return True
+            self._no_ev_streak = 0
             # 2026/12/19 P0：结束回合确认框优先处理（上一帧按 E 后弹出，下一帧可能晚于 0.5s 才渲染出来）
             if self.battle_mgr.is_end_turn_confirm(raw_img, state):
                 logger.info("【回合结束】检测到『是否要在不使用它們的情況下結束這回合？』确认框 -> 按 ENTER 确认结束回合...")
