@@ -579,9 +579,9 @@ class BattleManager:
         if gold_count >= 40:
             return False
 
-        # 与 orchestrator._ensure_speed_2x 共享冷却时间戳，防止同秒双发 CTRL 互相开关 2X！
+        # 与 orchestrator._ensure_speed_2x 共享冷却时间戳，防止同几秒双发 CTRL 互相开关 2X！
         _now_ts = time.time()
-        if _now_ts - float(getattr(self.ctx, "_last_speed_2x_ts", 0.0) or 0.0) < 3.0:
+        if _now_ts - float(getattr(self.ctx, "_last_speed_2x_ts", 0.0) or 0.0) < 8.0:
             return False
         self.ctx._last_speed_2x_ts = _now_ts
         logger.info("【战斗加速】检测到右上角 ⏩(CTRL) 未开启2X，按 CTRL 激活倍速...")
@@ -1335,6 +1335,9 @@ class BattleManager:
             "休息", "体息", "安全區域", "安全区", "冥想", "訓練", "訓鍊",
             "無法使用", "无法使用", "德朗商店", "提煉", "提炼", "提烦",
             "獨特卡牌平均", "独特卡牌平均", "使用商店", "信用點數", "信用点数",
+            "靈光一閃卡牌", "灵光一闪卡牌", "點擊畫面", "点击画面",
+            "繼續進行", "继续进行", "保存材料", "採集行動", "采集行动",
+            "派遣支援", "探索結果", "探索结果", "存檔資料", "存档资料",
         )
         state_corpus = " ".join(getattr(state, "raw_texts", None) or [])
         _guard_corpus = re.sub(r"提[煉炼烦練]匣", "", state_corpus)
@@ -1565,8 +1568,37 @@ class BattleManager:
                     _probe_fail_streak = 0
 
         # -------------------------------------------------------------
-        # 5. 结束回合（键盘 E）
+        # 5. 同手牌连卡自救 + 结束回合（键盘 E）
         # -------------------------------------------------------------
+        # 实机发现 (2026/12/26 LV.110 崩潰态)：同一手牌连续多轮无变化时，
+        # 可能卡在某张牌悬停瞄准/选牌预览，或 keyboard E 被忽略 -> 逐级用 ENTER / ESC / 点击右下 ✓(E) 脱困。
+        _hand_sig = (
+            cur_hand_count,
+            tuple((c.get("index"), (c.get("title") or "")[:6]) for c in (sorted_cards or [])),
+        )
+        if getattr(self, "_last_hand_sig", None) == _hand_sig and played > 0:
+            self._same_hand_streak = int(getattr(self, "_same_hand_streak", 0) or 0) + 1
+        else:
+            self._last_hand_sig = _hand_sig
+            self._same_hand_streak = 0
+        _sh_streak = int(getattr(self, "_same_hand_streak", 0) or 0)
+        if _sh_streak >= 2:
+            logger.warning(f"【战斗自救】相同手牌已连续 {_sh_streak} 轮无变化 -> 执行脱困动作...")
+            if _sh_streak == 2:
+                self.ctx.input.tap_action("confirm", delay_after=0.35, label="【战斗自救】ENTER释放悬停牌")
+                self.ctx.input.click_rel(0.903, 0.870, delay_after=0.5, label="【战斗自救】点击右下✓结束回合")
+            elif _sh_streak == 3:
+                self.ctx.input.tap_action("cancel", delay_after=0.3, label="【战斗自救】ESC取消选牌/悬停")
+                self.ctx.input.click_rel(0.903, 0.870, delay_after=0.5, label="【战斗自救】点击右下✓结束回合")
+            else:
+                # 尝试打出被保留的 #1/#5（片鱗素材或崩潰解除卡）并直接点右下 ✓
+                for _c in (sorted_cards or []):
+                    _idx = max(1, min(self.MAX_HAND, int(_c.get("index", 1))))
+                    self.ctx.input.tap_card(_idx, delay_after=0.22, label=f"【战斗自救】尝试打出 #{_idx}")
+                    self.ctx.input.tap_action("confirm", delay_after=0.18, label="【战斗自救】ENTER确认")
+                self.ctx.input.click_rel(0.903, 0.870, delay_after=0.55, label="【战斗自救】点击右下✓结束回合")
+                return True
+
         logger.info(f"【回合结束】本轮已出 {played} 张 -> 按 E 键结束回合（官方快捷键：結束回合）...")
         self.ctx.input.tap_action("end_turn", delay_after=0.45, label="【战斗】结束回合(E键)")
         # 2026/12/19 P0：手里还有牌时按 E 会弹确认框「是否要在不使用它們的情況下結束這回合？」(ENTER 确认 / ESC 取消)。

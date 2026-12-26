@@ -1321,12 +1321,21 @@ class NodeDecisionEngine:
         )
 
         if is_epiphany_3cards:
-            # 针对 3选1 灵光一闪效果界面（卡片下方明确标有 ①/②/③ 官方快捷键）：
-            # 优先纯键盘（编号键 + ENTER），仅在卡住 >= 1 轮时补点卡牌区域。
+            # 针对 3选1 灵光一闪效果 / 卡牌奖励界面（卡片下方标有 ①/②/③ 官方快捷键）：
+            # 2026/12/26 实机修复 (070048)：若按键已选中（右下【確認】已亮橙），直接确认绝不再点卡面反选！
+            # stuck_cnt>=1 时改为直接点击卡牌区（不再先按键后点击互相抵消）。
+            if raw_img is not None and self._is_epiphany_confirm_orange(raw_img):
+                logger.info("【灵光一闪选牌】右下角【確認】已亮橙 -> 直接按 ENTER / 点击确认...")
+                if not self.ctx.input.tap_action("confirm", delay_after=0.6, label="【选牌】确认(ENTER)"):
+                    c1, c2, c3, c4 = self._CARD_CONFIRM
+                    self.ctx.input.click_area_rel(c1, c2, c3, c4, delay_after=0.6, label="【选牌】确认选择")
+                LIVE_RUN_STATE.record_epiphany(is_god=False, card_name=f"choice{idx + 1}")
+                return True
             logger.info(f"【灵光一闪选牌】检测到 3选1 效果界面 -> 优先按快捷键 {idx + 1} + ENTER 极速选定...")
-            self.ctx.input.tap_card(idx + 1, times=1, delay_after=0.25, label=f"【选牌】按键{idx + 1}")
             if stuck_cnt >= 1:
-                self.ctx.input.click_area_rel(rx1, y1, rx2, y2, delay_after=0.25, label=f"【选牌】第{idx + 1}张卡牌")
+                self.ctx.input.click_area_rel(rx1, y1, rx2, y2, delay_after=0.35, label=f"【选牌】第{idx + 1}张卡牌")
+            else:
+                self.ctx.input.tap_card(idx + 1, times=1, delay_after=0.30, label=f"【选牌】按键{idx + 1}")
             self.ctx.input.tap_action("confirm", delay_after=0.6, label="【选牌】确认(ENTER)")
             LIVE_RUN_STATE.record_epiphany(is_god=False, card_name=f"choice{idx + 1}")
             return True

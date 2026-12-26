@@ -255,14 +255,14 @@ class ChaosOrchestrator:
                 return
             hsv = cv2.cvtColor(crop, cv2.COLOR_BGR2HSV)
             gold = int(np.count_nonzero(cv2.inRange(hsv, np.array([10, 80, 110]), np.array([35, 255, 255]))))
-            lit_threshold = max(40, int(0.00008 * h * w))
+            lit_threshold = max(40, int(0.000055 * h * w))
             if gold >= lit_threshold:
                 self._speed_2x_fails = 0
                 return
             fails = getattr(self, "_speed_2x_fails", 0)
             if fails >= 4:
                 return
-            if now - float(getattr(self.ctx, "_last_speed_2x_ts", 0.0) or 0.0) < 3.0:
+            if now - float(getattr(self.ctx, "_last_speed_2x_ts", 0.0) or 0.0) < 8.0:
                 return
             self._speed_2x_last_ts = now
             self.ctx._last_speed_2x_ts = now

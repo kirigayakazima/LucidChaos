@@ -217,7 +217,9 @@ def is_equip_detail_popup(text_corpus: str, ocr_targets: Optional[list] = None) 
     # 2026/12/25 实机修复：先剥离战斗手牌「提煉匣 / 提烦匣」，绝不能被当成装备底栏「提煉」按钮！
     _corpus_no_box = re.sub(r"提[煉炼烦練]匣", "", corpus)
     if any(k in _corpus_no_box for k in ("等級", "等级", "提煉", "提炼", "提烦", "提練", "欲領取", "欲领取", "領取卡牌", "领取卡牌",
-                                  "卡牌獎勵", "卡牌奖励", "請選擇", "请选择", "套裝效果", "套装效果", "套裝推薦", "套装推荐")):
+                                  "卡牌獎勵", "卡牌奖励", "請選擇", "请选择", "套裝效果", "套装效果", "套裝推薦", "套装推荐",
+                                  "欲獲得", "欲获得", "長按卡牌", "长按卡牌", "選撑", "选撑", "撑卡牌", "撑1张", "撑1張",
+                                  "1张欲", "1張欲", "跳過", "跳过")):
         return False
     # ① 独特卡牌平均费用 出现即强信号（仅装备/卡牌详情预览会显示）
     _avg_cost = any(k in corpus for k in ("蜀特卡牌平均", "獨特卡牌平均", "独特卡牌平均", "特卡牌平均费用", "特卡牌平均費用"))
@@ -833,7 +835,9 @@ class SceneEvaluators:
         ))
         _has_deck_counter = bool(re.search(r"\d+\s*/\s*10(?!\d)", text_corpus))
         _event_opt_kws = ("離開", "离开", "收拾", "撤出", "褪出", "退出", "獲得隨機", "获得随机", "獲得随機",
-                          "成功時", "成功时", "巧手", "失敗時", "失败时")
+                          "成功時", "成功时", "巧手", "失敗時", "失败时",
+                          "壓力", "压力", "強制獲得", "强制获得", "強制", "强制",
+                          "靈光一閃", "灵光一闪", "轉換", "转换", "移除", "友軍", "友军")
         _event_opt_targets = [t for t in (ocr_targets or [])
                               if 0.65 <= getattr(t, "center_rel", (0.5, 0.0))[1] <= 0.95
                               and any(k in (getattr(t, "text", "") or "") for k in _event_opt_kws)]
@@ -936,7 +940,7 @@ class SceneEvaluators:
         if boss_pink >= 0.30 and hand_edge < 0.06:
             score = min(score, 35.0)
         elif not has_real_combat_evidence:
-            score = min(score, 45.0)
+            score = min(score, 35.0)
 
         # Veto: Settlement screen (including post-battle ENTER ▷ 結算 summary where 戰鬥\n結束 is vertical-split as left-edge 結束/结束)
         has_bottom_settle = any(

@@ -1326,7 +1326,7 @@ class SceneRouter:
                         self.ctx.input.click_area_rel(0.82, 0.895, 0.96, 0.955, delay_after=1.0, label="【派遣支援】点击右下確認")
                     else:
                         logger.info("【新赛季派遣支援】右下【確認】为灰色禁用态 -> 先选中中间派遣卡（避免重复点击取消选中）...")
-                        self.ctx.input.click_rel(0.50, 0.50, delay_after=0.9, label="【派遣支援】选中中间派遣卡")
+                        self.ctx.input.click_rel(0.50, 0.25, delay_after=0.9, label="【派遣支援】选中中间派遣卡")
             return True
 
         # -------------------------------------------------------------

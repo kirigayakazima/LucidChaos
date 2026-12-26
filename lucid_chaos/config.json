@@ -1,8 +1,8 @@
 {
-  "mode": "main_story",
+  "mode": "galaxy_disaster",
   "run_control": {
-    "run_mode": "loop",
-    "max_runs": 0,
+    "run_mode": "single",
+    "max_runs": 1,
     "_note": "run_mode: 'single'=非循环模式(打完1局自动退出), 'loop'=循环模式(达到 max_runs 局上限后退出，0=不限)"
   },
   "overlay": {
@@ -65,7 +65,7 @@
     "story_target": "season",
     "auto_skip_dialog": true,
     "boss_action": "auto",
-    "battle_action": "native_auto",
+    "battle_action": "smart",
     "smart_min_level": 110,
     "_boss_action_note": "advisor=参谋长模式(BOSS战不自动点击，仅实时出牌/机制浮窗建议交由主人手动); auto=自动出牌; pause=暂停等待手动",
     "_battle_action_note": "native_auto=原生AUTO托管(旧); smart=脚本按战术序列接管出牌(低于 smart_min_level 且原生AUTO未锁时自动走原生AUTO提速)",

@@ -856,8 +856,14 @@ class StoryPusher:
 
         # 1. Permanent Fast-Forward (⏩) —— 带 15s 冷却，绝不能因为 16:10 图标偏移每帧反复按 CTRL 把倍速来回开关！
         now_ts = time.time()
-        if has_mid and not is_mid_active and (now_ts - getattr(self, "_last_dialog_ctrl_ts", 0.0)) >= 15.0:
+        if (
+            has_mid
+            and not is_mid_active
+            and (now_ts - getattr(self, "_last_dialog_ctrl_ts", 0.0)) >= 15.0
+            and (now_ts - float(getattr(self.ctx, "_last_speed_2x_ts", 0.0) or 0.0)) >= 8.0
+        ):
             self._last_dialog_ctrl_ts = now_ts
+            self.ctx._last_speed_2x_ts = now_ts
             logger.info("【剧情加速】右上角 ⏩ 未点亮 -> 按 CTRL 切换倍速（15s 冷却防来回开关）...")
             self.ctx.input.tap_action("toggle_speed", delay_after=0.35, label="【常驻加速】2X(CTRL键)")
 
@@ -1030,9 +1036,13 @@ class StoryPusher:
                 logger.warning("【战斗护栏】检测到戰鬥員列表界面（非战斗误路由）-> 拒绝出牌，按 ESC 返回...")
                 self.ctx.input.tap_action("cancel", delay_after=1.2, label="【战斗员列表】返回(ESC)")
                 return True
-            _battle_evidence = bool(re.search(r"\d+\s*/\s*\d+", text_corpus)) or any(
-                k in text_corpus for k in ("回合", "結束", "结束", "手牌", "費用", "费用", "點數", "点数",
-                                           "攻擊", "攻击", "技能", "強化", "强化", "EP", "連鎖", "连锁", "自動", "自动")
+            _has_hand_hud = bool(re.search(r"\b\d{1,2}\s*/\s*10\b", text_corpus))
+            _battle_evidence = _has_hand_hud or (
+                "SPACE" not in text_corpus.upper()
+                and any(k in text_corpus for k in (
+                    "回合", "結束", "结束", "手牌", "費用", "费用", "點數", "点数",
+                    "攻擊", "攻击", "技能", "強化", "强化", "EP", "連鎖", "连锁", "自動", "自动",
+                ))
             )
             if not _battle_evidence:
                 logger.warning(f"【战斗护栏】画面缺少战斗证据（无 HP/手牌计数/回合文本）-> 拒绝出牌，等待下一帧...")
