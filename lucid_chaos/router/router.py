@@ -1354,7 +1354,14 @@ class SceneRouter:
             #   探针实测正确动作：点右下【確認】(0.845, 0.954) → 进入「結算」页 → ENTER 繼續進行。
             #   本页装备全部领取（不点提煉、不花信用點數），绝不按 ESC。
             logger.info("【装备领取】检测到战后战利品『請選擇裝備。』领取页 -> 点击右下【確認】领取并推进（绝不ESC）...")
-            if not self.ctx.input.click_rel(0.845, 0.954, delay_after=1.3, label="【装备领取】点击確認"):
+            _eq_stk = int(getattr(self, "_equip_loot_stuck", 0) or 0)
+            self._equip_loot_stuck = _eq_stk + 1
+            if _eq_stk >= 3:
+                # 2026/12/26 实机 16:30:38：第 1 件装备已勾选但 ENTER 未推进（可能聚焦丢失或需切换选中），先点第 2 件再点【確認】中心
+                logger.info("【装备领取】连续多次未推进 -> 改选第 2 件装备后点击【確認】中心 (0.885, 0.922)...")
+                self.ctx.input.click_rel(0.450, 0.620, delay_after=0.35, label="【装备领取】切换选中第2件装备")
+                self._equip_loot_stuck = 0
+            if not self.ctx.input.click_rel(0.885, 0.922, delay_after=1.3, label="【装备领取】点击確認"):
                 self.ctx.input.tap_action("confirm", delay_after=1.3, label="【装备领取】ENTER確認")
             return True
 

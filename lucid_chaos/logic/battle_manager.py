@@ -1495,6 +1495,7 @@ class BattleManager:
         # 打出一张后后续编号整体偏一位，连按错牌。现在：始终复查计数(独立底栏 ROI 0.94~0.995)，
         # 只要计数减少就按差值左移队列；若该牌完全没生效（计数不变且无弹窗）最多重试 1 次。
         _probe_fail_streak = 0
+        _stuck_cards = 0
         from ..core.timing import wait_until_changed as _wait_changed
         for q_i, c in enumerate(play_queue):
             play_idx = max(1, min(self.MAX_HAND, int(c['index'])))
@@ -1555,6 +1556,7 @@ class BattleManager:
                     logger.info("【自动出牌】检测到出牌触发了选牌/丢牌弹窗 -> 暂停本轮出牌交由选牌处理器完成（绝不误按 E 结束回合）！")
                     return True
                 if new_cnt is not None and cur_hand_count is not None and new_cnt == cur_hand_count and not pc.strip():
+                    _stuck_cards += 1
                     # 牌没有离手：可能是动画未完成/第一下被吃掉，重试一次同编号（最多连续 1 次）
                     if _probe_fail_streak < 1 and played < self.MAX_PLAY_PER_TURN:
                         _probe_fail_streak += 1
@@ -1576,14 +1578,36 @@ class BattleManager:
             cur_hand_count,
             tuple((c.get("index"), (c.get("title") or "")[:6]) for c in (sorted_cards or [])),
         )
-        if getattr(self, "_last_hand_sig", None) == _hand_sig and played > 0:
+        # 2026/12/26 实机 16:45-16:47 & 17:32（turn 63->70 连卡 8+ 轮）：
+        # 1) OCR 噪声（状熊/状燕/状您）导致精确 _hand_sig 每轮清零；
+        # 2) 当底部计数读不到或顶部区域有任意杂字(pc.strip())时，_stuck_cards 也为 0，导致 _mostly_stuck 也不触发。
+        # 现在叠加 _same_cnt_streak：只要手牌数与出牌顺序(play_queue indices)连续 >=3 轮完全相同，同样触发脱困阶梯。
+        _last_cnt = getattr(self, "_last_hand_cnt", None)
+        _play_order = tuple(int(c.get("index", 0)) for c in (play_queue or []))
+        _last_play_order = getattr(self, "_last_play_order", None)
+        if cur_hand_count is not None and _last_cnt == cur_hand_count and _last_play_order == _play_order and played > 0:
+            self._same_cnt_streak = int(getattr(self, "_same_cnt_streak", 0) or 0) + 1
+        else:
+            self._same_cnt_streak = 0
+        self._last_play_order = _play_order
+        _mostly_stuck = (
+            cur_hand_count is not None
+            and _last_cnt == cur_hand_count
+            and played >= 2
+            and _stuck_cards >= max(1, played - 1)
+        )
+        if (getattr(self, "_last_hand_sig", None) == _hand_sig and played > 0) or _mostly_stuck:
             self._same_hand_streak = int(getattr(self, "_same_hand_streak", 0) or 0) + 1
         else:
             self._last_hand_sig = _hand_sig
             self._same_hand_streak = 0
+        self._last_hand_cnt = cur_hand_count
+        _sc_streak = int(getattr(self, "_same_cnt_streak", 0) or 0)
         _sh_streak = int(getattr(self, "_same_hand_streak", 0) or 0)
+        if _sc_streak >= 3:
+            _sh_streak = max(_sh_streak, _sc_streak - 1)
         if _sh_streak >= 2:
-            logger.warning(f"【战斗自救】相同手牌已连续 {_sh_streak} 轮无变化 -> 执行脱困动作...")
+            logger.warning(f"【战斗自救】相同手牌已连续 {_sh_streak} 轮无变化 (cnt_streak={_sc_streak}, stuck_cards={_stuck_cards}) -> 执行脱困动作...")
             if _sh_streak == 2:
                 self.ctx.input.tap_action("confirm", delay_after=0.35, label="【战斗自救】ENTER释放悬停牌")
                 self.ctx.input.click_rel(0.903, 0.870, delay_after=0.5, label="【战斗自救】点击右下✓结束回合")
