@@ -116,8 +116,8 @@
       "獲得 2 AP": 70,
       "弱點攻擊": 50,
       "弱点攻击": 50,
-      "盛放推進器": 65,
-      "盛放推进器": 65,
+      "盛放推進器": 70,
+      "盛放推进器": 70,
       "凝聚": 46,
       "花期將至": 44,
       "花信": 42,
@@ -168,7 +168,13 @@
       "抽牌": 18,
       "治癒": 16,
       "護盾": 15,
-      "丟棄": 28
+      "丟棄": 28,
+      "全套餐": 45,
+      "散播的進化": 38,
+      "播種的進化": 38,
+      "靈物": 36,
+      "群體": 36,
+      "料理": 32
     },
     "equipment_keywords": {
       "章魚": 65,
@@ -211,8 +217,8 @@
     "shop_allow_buy_cards": false,
     "shop_auto_delete_card": true,
     "delete_stress_guard": true,
-    "max_auto_deletions": 1,
-    "_delete_note": "delete_stress_guard=true: OCR读到「不安/精神异常/压力增加」等负面状态后禁止自动删牌(删牌会+压力); max_auto_deletions: 单局自动删牌上限(-1不限), 2026/12/19 LV130压力爆表后设为1"
+    "max_auto_deletions": 3,
+    "_delete_note": "delete_stress_guard=true: OCR读到「不安/精神异常/压力增加」等负面状态后禁止自动删牌(删牌会+压力); max_auto_deletions: 单局自动删牌上限(-1不限), 2026/12/26 由1提至3以精简32张臃肿卡组"
   },
   "card_reward": {
     "skip_neutral_cards": true,

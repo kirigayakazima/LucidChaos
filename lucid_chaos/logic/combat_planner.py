@@ -32,7 +32,7 @@ TACTICAL_CARD_RULES: Tuple[Tuple[int, int, str, bool, Tuple[str, ...]], ...] = (
     (80, 220, "HEAL_SHIELD", False, ("治癒", "治愈", "回復", "回复", "護盾", "护盾", "防護", "防护")),
 
     # Tier 2: Rossweisse, Dahlia & Orlea setup (Buffs / Cohesion / Brand / Sword Tassel)
-    (215, 210, "DAHLIA_ENHANCE", True, ("花期將至", "花期将至", "綻放蓄勢", "绽放蓄势", "錠放蓄勢", "盛放推進器", "盛放推进器")),
+    (215, 210, "DAHLIA_ENHANCE", True, ("花期將至", "花期将至", "綻放蓄勢", "绽放蓄势", "錠放蓄勢")),
     (195, 190, "ROSS_BRAND", True, ("循環之刃", "循环之刃", "凱爾肯", "凯尔肯")),
     (190, 185, "ROSS_TASSEL", True, ("劍之共鳴", "剑之共鸣", "劍穗", "剑穗")),
     (185, 180, "DAHLIA_COHESION", True, ("花信", "凝聚", "綻放能量", "绽放能量")),
@@ -41,9 +41,10 @@ TACTICAL_CARD_RULES: Tuple[Tuple[int, int, str, bool, Tuple[str, ...]], ...] = (
     # Tier 3: Hand-clearing / Discard enablers to make 片鱗：明 & 片鱗：暗 adjacent -> 明滅劍!
     (160, 155, "ROSS_CLEAR_HAND", False, ("光之劍路", "光之剑路", "丟棄", "丢弃")),
 
-    # Tier 4: Nuclear finishers, Dahlia bursts & Mika AOE (played after AP/buffs/clear are up)
-    (155, 155, "DAHLIA_BURST", False, ("爆裂花束", "爆破花束", "綻放射擊", "绽放射击")),
+    # Tier 4: Dahlia Booster strictly right before 明滅劍 (avoid junk ATTACK / 爆破花束 eating the 60%+weakness buff)
+    (154, 152, "DAHLIA_BOOSTER", True, ("盛放推進器", "盛放推进器")),
     (150, 150, "ROSS_FINISHER", False, ("明滅劍", "明灭剑", "閃擊", "闪击")),
+    (145, 145, "DAHLIA_BURST", False, ("爆裂花束", "爆破花束", "綻放射擊", "绽放射击")),
     (140, 165, "MIKA_VORTEX", False, ("漩渦", "漩涡", "水波")),
 )
 
@@ -65,6 +66,7 @@ _ROLE_LABELS: Dict[str, Tuple[str, str]] = {
     "AP_OR_DRAW": ("回AP/抽牌", "#00E676"),
     "ZERO_COST": ("0费先打", "#FFD740"),
     "DAHLIA_ENHANCE": ("正義Buff", "#00E676"),
+    "DAHLIA_BOOSTER": ("增伤留核爆", "#00E676"),
     "DAHLIA_COHESION": ("叠凝聚", "#69F0AE"),
     "ROSS_BRAND": ("烙印/Buff", "#69F0AE"),
     "ROSS_TASSEL": ("叠劍穗", "#69F0AE"),
@@ -175,6 +177,11 @@ def optimize_hand_order(
             if c.get("type") in ("ATTACK", "SKILL"):
                 best_prio += 15
                 best_tag = "CLEAR_FOR_MERGE"
+
+        # 2026/12/26：盛放推進器增伤窗口保护——无明滅劍但有片鱗待合体时，把推進器稍微压后，
+        # 让中间清夹牌先腾位；明滅劍已在手时，推進器(154)紧贴明滅劍(150)前打出，不被普通攻击吃掉。
+        if best_tag == "DAHLIA_BOOSTER" and has_split_blade and not has_mingmie:
+            best_prio = 138
 
         c["priority"] = best_prio
         if force_playable and c.get("type") == "ENHANCE":

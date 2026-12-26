@@ -1611,6 +1611,17 @@ class NodeDecisionEngine:
                     priority = -1
                     tag = "台词/旁白"
 
+            # 2026/12/26 LV.110 实测避坑：若选项虽带灵光/装备等奖励，但同时强制塞入诅咒/污染卡
+            # （如「咒卡牌[染徽兆]強制」），扣分降权至 prio<50 之下，优先选无负面代价的干净奖励/删牌。
+            if priority > 0 and priority < 200 and any(
+                k in all_text for k in (
+                    "詛咒", "诅咒", "咒卡", "汙染", "污染", "染徽兆", "染徵兆",
+                    "強制獲得", "强制获得", "傷口", "伤口",
+                )
+            ):
+                priority = max(5, priority - 60)
+                tag = f"{tag}(含诅咒降权)"
+
             options.append({
                 'text': all_text,
                 'rx': mean_rx,
