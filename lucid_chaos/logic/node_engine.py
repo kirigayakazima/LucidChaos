@@ -1216,7 +1216,11 @@ class NodeDecisionEngine:
         # 特征：出现「欲觸發靈光一閃」/「欲發靈光一」/ 顶部有「選擇卡牌 SPACE/SPACP」
         # 主人规则：当前可看到2行卡，支持滑动浏览；单点选中卡牌后按 ENTER 确认（切忌点击后再发 SPACE 反选！）
         # -------------------------------------------------------------
-        is_convert_card = any(k in text_corpus for k in ["欲轉換的卡牌", "欲转换的卡牌", "欲轉換", "欲转换"])
+        is_convert_card = any(k in text_corpus for k in [
+            "欲轉換的卡牌", "欲转换的卡牌", "欲轉換", "欲转换",
+            "欲搏換", "欲搏换", "搏換的卡牌", "搏换的卡牌",
+            "欲轉换", "轉換的卡牌", "转换的卡牌", "張欲搏", "张欲搏",
+        ])
         is_copy_card = any(k in text_corpus for k in ["欲複製的卡牌", "欲复制的卡牌", "欲複製", "欲复制"])
         is_trigger_epiphany_card = is_convert_card or is_copy_card or any(k in text_corpus for k in [
             "欲觸發靈光一閃", "欲触发灵光一闪", "觸發靈光一閃", "触发灵光一闪",

@@ -1266,7 +1266,13 @@ class SceneRouter:
             any(k in text_corpus for k in ("最低菜序", "合成為最低", "合成为最低"))
             or ("料理卡牌" in text_corpus and any(k in text_corpus for k in ("放入牌組", "放入牌组", "菜序")))
         )
-        if (any(k in text_corpus for k in ("派遣支援", "派遣任务", "派遣任務")) or _is_cooking_card_guide) and not any(
+        _is_dispatch_cards = (
+            any(k in text_corpus for k in ("重新探索", "重斯探索"))
+            and any(k in text_corpus for k in ("完成獎勵", "完成奖励", "登場怪物", "登场怪物", "討伐", "讨伐", "暗星", "阿比圖姆", "阿比图姆"))
+        ) or (
+            any(k in text_corpus for k in ("討伐菁英", "讨伐菁英", "討伐阿比", "讨伐阿比"))
+        )
+        if (any(k in text_corpus for k in ("派遣支援", "派遣任务", "派遣任務")) or _is_cooking_card_guide or _is_dispatch_cards) and not any(
             k in text_corpus for k in (
                 "方舟都市", "卡厄思", "戰鬥結束", "战斗结束",
                 "德朗商店", "安全區域", "安全区域", "休息", "冥想", "製作料理", "制作料理",
