@@ -28,7 +28,7 @@
     "do_stamina": true,
     "do_claim_rewards": true,
     "sim_category": "potential",
-    "sim_stage": "正義",
+    "sim_stage": "虛無",
     "auto_refill_stamina": false,
     "allow_crystal_refill": false,
     "allowed_refill_slots": [
@@ -51,7 +51,7 @@
   },
   "material_farm": {
     "sim_category": "potential",
-    "sim_stage": "正義",
+    "sim_stage": "虛無",
     "max_runs": 0,
     "auto_refill_stamina": true,
     "refill_slots": [
