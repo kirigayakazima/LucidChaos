@@ -2032,6 +2032,10 @@ class NodeDecisionEngine:
             LIVE_RUN_STATE.sync_vitals(shops_visited=self.econ.shops_visited)
         self._shop_visit_ticks += 1
         if self._shop_visit_ticks > 3:
+            if self._shop_visit_ticks >= 5:
+                logger.info("【德朗商店】ESC 未能退出商店 -> 直接点击右下角粉红【× 離開】(0.895, 0.918)...")
+                self.ctx.input.click_rel(0.895, 0.918, delay_after=1.2, label="【商店】点击离开按钮")
+                return True
             logger.info("【德朗商店】本轮商店处理完毕，按 ESC 返回营地...")
             self.ctx.input.tap_action("cancel", delay_after=1.0, label="【商店】ESC离开")
             return True

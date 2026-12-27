@@ -1,5 +1,5 @@
 {
-  "mode": "galaxy_disaster",
+  "mode": "system_zero",
   "run_control": {
     "run_mode": "single",
     "max_runs": 1,
@@ -14,7 +14,7 @@
   },
   "system_zero": {
     "target_codex": 1,
-    "event_only": true,
+    "event_only": false,
     "_note": "target_codex: 1=01号法典, 2=02号法典, 3=03号法典"
   },
   "galaxy_disaster": {

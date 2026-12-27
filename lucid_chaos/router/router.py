@@ -918,9 +918,18 @@ class SceneRouter:
         #   台词演出（SPACE 提示 + 长句旁白，无 ENTER/选项/出牌证据）会被误判成事件框/弹窗，
         #   幻影选项空点循环直到卡死守卫停机 -> 直接按 SPACE 推进剧情。
         #   真实事件框(ENTER)、灵光一闪触发屏、战斗出牌屏均带排除关键词，绝不误触发。
-        has_space_hint = any((getattr(t, "text", "") or "").strip().upper() == "SPACE" for t in (ocr_targets or []))
+        _SPACE_TOKENS = ("SPACE", "SFACE", "5PACE", "SPACF", "SPAGE", "SRACE")
+        has_space_hint = any(
+            (getattr(t, "text", "") or "").strip("()[]（）【】 \t").upper() in _SPACE_TOKENS
+            for t in (ocr_targets or [])
+        )
+        has_mid_bubble_space = any(
+            (getattr(t, "text", "") or "").strip("()[]（）【】 \t").upper() in _SPACE_TOKENS
+            and 0.15 <= getattr(t, "center_rel", (0.0, 0.0))[1] <= 0.72
+            for t in (ocr_targets or [])
+        )
         has_bottom_right_space = any(
-            (getattr(t, "text", "") or "").strip().upper() == "SPACE"
+            (getattr(t, "text", "") or "").strip("()[]（）【】 \t").upper() in _SPACE_TOKENS
             and getattr(t, "center_rel", (0.0, 0.0))[0] >= 0.85
             and getattr(t, "center_rel", (0.0, 0.0))[1] >= 0.80
             for t in (ocr_targets or [])
@@ -936,6 +945,14 @@ class SceneRouter:
                 and 0.68 <= getattr(t, "center_rel", (0.0, 0.0))[1] <= 0.96
                 for t in (ocr_targets or [])
             )
+        ) or (
+            has_mid_bubble_space
+            and any(
+                len((getattr(t, "text", "") or "").strip()) >= 3
+                and 0.15 <= getattr(t, "center_rel", (0.0, 0.0))[1] <= 0.72
+                and any(ch in (getattr(t, "text", "") or "") for ch in ("。", "？", "！", "，", "°", "…"))
+                for t in (ocr_targets or [])
+            )
         )
         has_option_or_enter = ("ENTER" in text_corpus.upper()) or any(
             w in text_corpus for w in (
@@ -945,7 +962,7 @@ class SceneRouter:
                 "攻擊", "攻击", "技能", "強化", "强化", "結束回合", "结束回合", "點數", "点数", "手牌",
             )
         )
-        if has_space_hint and has_narration_line and not has_option_or_enter:
+        if ((has_space_hint and has_narration_line) or has_bottom_right_space) and not has_option_or_enter:
             _now_z = time.time()
             _auto_skip_s = bool((self.config.get("main_story", {}) or {}).get("auto_skip_dialog", True))
             if _auto_skip_s and (_now_z - getattr(self, "_last_narration_z_ts", 0.0)) >= 8.0:
@@ -1099,6 +1116,38 @@ class SceneRouter:
             else:
                 logger.info("【新赛季料理书签】右下【決定】未亮起（需先加入料理书签）-> 点击左侧【+ 書籤】卡片...")
                 self.ctx.input.click_area_rel(0.32, 0.35, 0.47, 0.65, delay_after=1.2, label="【料理书签】点击左侧+書籤")
+            return True
+
+        # 零号系统通关结算「獲得法典」3选1界面（2026/12/27 实机 13:54:50）：
+        # 右侧高倍率法典常含词条「·在安全區域無法休息」，若不在此优先拦截会被 text_lock 误锁为 CAMP_SHOP 连按 1 停机。
+        if any(k in text_corpus for k in ("獲得法典", "获得法典")):
+            _cols = {0: [], 1: [], 2: []}
+            for _t in (ocr_targets or []):
+                _cx, _cy = getattr(_t, "center_rel", (0.5, 0.5))
+                if 0.22 <= _cy <= 0.82:
+                    _ci = 0 if _cx < 0.36 else (1 if _cx < 0.66 else 2)
+                    _cols[_ci].append(getattr(_t, "text", "") or "")
+            _scores = []
+            for _ci, _tie in ((1, 2), (0, 1), (2, 0)):
+                _blob = " ".join(_cols[_ci])
+                _sc = _tie
+                if any(k in _blob for k in ("無法休息", "无法休息")):
+                    _sc -= 100
+                if any(k in _blob for k in ("減少40%", "减少40%", "減少30%", "减少30%")):
+                    _sc -= 80
+                if "160pt" in _blob:
+                    _sc += 25
+                elif "150pt" in _blob:
+                    _sc += 20
+                elif "140pt" in _blob:
+                    _sc += 15
+                _scores.append((_sc, _ci))
+            _best_ci = max(_scores)[1]
+            _card_x = (0.20, 0.50, 0.80)[_best_ci]
+            logger.info(f"【零号系统 -> 獲得法典】检测到通关 3选1 法典奖励 -> 避开禁休/减血词条，选定第 {_best_ci + 1} 张法典并点击【確認】 (scores={_scores})...")
+            self._record(state, f"safety:obtain_codex_pick_{_best_ci + 1}")
+            self.ctx.input.click_rel(_card_x, 0.520, delay_after=0.55, label=f"【獲得法典】选中第{_best_ci + 1}张法典")
+            self.ctx.input.click_rel(0.875, 0.915, delay_after=1.4, label="【獲得法典】点击確認")
             return True
 
         # 新赛季「關於不朽的假說」通关结算【選擇保存材料 (0/1)】界面
@@ -2470,6 +2519,30 @@ class SceneRouter:
         # 在名册误判时乱按。未知画面 = 我们不知道它是什么 → 任何点击/按键都是赌。
         # 现在：保持静默等待（间隔拉长到 0.8s 降低空转），只记录一次告警；不点击、不按键、不 ESC。
         # 有明确证据的自愈动作（全图视角 M 键、橙色离开/获得按钮）已在上方分支处理，不受影响。
+        # 2026/12/27 零号系统 01 实机修复（_last_unknown_tie.png）：
+        # 短句气泡对白在亮色背景上时 RapidOCR 会彻底漏读极小的 SPACE 图标，
+        # 导致 MAP_NAVIGATION(65) vs DIALOG(55) 低分差死锁在 UNKNOWN。
+        # 这里只在该精确证据组合（顶二严格为 {MAP_NAVIGATION, DIALOG} + 顶栏有 HP 比值与 CTRL + 无 ENTER/选项/确认/撤退）
+        # 且连续 3 帧未知时补发一次 SPACE（纯键盘、零鼠标点击、绝不误触撤退/菜单）。
+        _all_scores = getattr(res, "all_scores", None) or {}
+        _top2 = sorted(_all_scores.items(), key=lambda kv: kv[1], reverse=True)[:2]
+        _top2_scenes = {k for k, v in _top2 if v >= 45.0}
+        _has_hp_ratio = bool(re.search(r"\d{2,5}\s*/\s*\d{2,5}", text_corpus or ""))
+        _no_action_words = not any(
+            w in (text_corpus or "").upper()
+            for w in (
+                "ENTER", "選項", "选项", "選擇", "选择", "撤退", "確認", "确认",
+                "離開", "离开", "獲得", "获得", "結束回合", "结束回合", "點數", "点数", "手牌",
+            )
+        )
+        if _top2_scenes == {SceneType.ROGUELIKE_MAP, SceneType.CUTSCENE_DIALOG} and _has_hp_ratio and "CTRL" in (text_corpus or "").upper() and _no_action_words:
+            self._unknown_streak = 0
+            logger.info("【低分差自救】MAP_NAVIGATION vs DIALOG 并列且顶栏有 HP/CTRL、无 ENTER/选项 -> 补发 SPACE 推进气泡对白...")
+            self._record(state, "safety:map_dialog_tie_space")
+            if not self.ctx.input.tap_action("advance_dialogue", delay_after=0.65, label="【对白自救】补发SPACE"):
+                self.ctx.input.send_key(0x20, delay_after=0.65, label="【对白自救】补发SPACE直发")
+            return True
+
         self._unknown_streak = 0
         _unk_n = getattr(self, "_unknown_silent_count", 0) + 1
         self._unknown_silent_count = _unk_n
