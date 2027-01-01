@@ -2249,6 +2249,22 @@ class SceneRouter:
             return True
 
         elif res.scene == SceneType.CODEX_SELECT:
+            if any(k in text_corpus for k in ("已使用的法典", "法典將無法復原", "法典将无法复原", "無法復原", "无法复原")):
+                logger.info("【零号法典 -> 确认进入】检测到「已使用的法典將無法復原」弹窗 -> 按 ENTER / 点击【確認/進入】...")
+                confirm_btn = next(
+                    (
+                        t for t in (ocr_targets or [])
+                        if any(w in (getattr(t, "text", "") or "") for w in ("確認", "确认", "進入", "进入"))
+                        and getattr(t, "center_rel", (0, 0))[0] >= 0.50
+                        and 0.55 <= getattr(t, "center_rel", (0, 0))[1] <= 0.78
+                    ),
+                    None,
+                )
+                if confirm_btn is not None:
+                    self.ctx.input.click_target(confirm_btn, delay_after=2.0, label="【法典确认】点击確認進入(OCR)")
+                elif not self.ctx.input.tap_action("confirm", delay_after=2.0, label="【法典确认】ENTER進入"):
+                    self.ctx.input.click_rel(0.660, 0.632, delay_after=2.0, label="【法典确认】点击確認進入")
+                return True
             _story_target = str((self.config.get("main_story", {}) or {}).get("story_target", "")).strip().lower()
             if self.config.get("mode") == "main_story" and _story_target == "season":
                 logger.info("【流程进度 -> 赛季故事】当前在零号法典选择页 -> 按 ESC 返回大厅再进赛季活动...")
