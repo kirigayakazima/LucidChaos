@@ -377,6 +377,19 @@ class SceneRouter:
                 self.ctx.input.click_rel(0.660, 0.632, delay_after=1.2, label="【跳过确认】点击確認")
             return True
 
+        # 存档资料持有上限已满弹窗（「存檔資料的持有上限已超而無法進入。」）：
+        # 防止被「存檔資料收集完成」误锁后反复在 配置隊伍 -> 進入 -> 弹窗 之间死循环，直接安全停机提醒清理存档。
+        if any(w in text_corpus for w in (
+            "持有上限已超", "持有上限已滿", "持有上限已满",
+            "無法進入", "无法进入",
+        )) and any(w in text_corpus for w in (
+            "存檔", "存档", "資料", "资料", "持有上限",
+        )):
+            logger.error("【安全停机】检测到「存檔資料的持有上限已超而無法進入。」弹窗 -> 无法继续进入法典，自动安全停止脚本，请先清理多余存档后再启动！")
+            self._record(state, "safety:save_data_cap_full_stop")
+            self.ctx.running = False
+            return True
+
         # 卡厄思資訊 / 關卡資訊 / 撤退二次确认浮层（含 撤退 / 確定要撤退嗎？ / 撤退後無法繼續）：绝不点撤退或確認，立即点取消/ESC 关闭返回局内
         is_retreat_confirm = any(w in text_corpus for w in [
             "確定要撤退", "确定要撤退", "定要撤退", "撤退後無法", "撤退后无法", "撤退俊无法", "無法繼續進行之前", "无法继续进行之前"
