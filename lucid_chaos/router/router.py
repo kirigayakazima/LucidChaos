@@ -431,9 +431,10 @@ class SceneRouter:
         #   CTRL 能勾选复选框 (cb_orange: 0 -> 515)，但后台 ENTER 无法点下橙色【確認】(0.51..0.81, 0.72..0.80)。
         #   仅在复选框未勾选时按 CTRL，然后直接点击橙色【確認】按钮！
         if any(w in text_corpus for w in ["跳過當前", "跳过当前", "跳過当前", "跳過這個故事", "跳过这个故事", "確定要跳過", "确定要跳過", "确定要跳过"]):
-            logger.info("【剧情跳过】全局捕获「確定要跳過當前對話嗎？」弹窗 -> 勾选不再提示 + 直接点击橙色【確認】跳过！")
+            has_no_show = any(w in text_corpus for w in ["下次登入前", "不再顯示", "不再显示", "不再示"])
+            logger.info("【剧情跳过】全局捕获「確定要跳過」弹窗 -> 按弹窗类型确认跳过！")
             self._record(state, "safety:story_skip_confirm")
-            if any(w in text_corpus for w in ["下次登入前", "不再顯示", "不再显示", "不再示"]):
+            if has_no_show:
                 _cb_checked = False
                 if raw_img is not None and raw_img.size > 0:
                     _sih, _siw = raw_img.shape[:2]
@@ -451,7 +452,11 @@ class SceneRouter:
                         _cb_checked = _cb_orange >= 150
                 if not _cb_checked:
                     self.ctx.input.tap_action("toggle_speed", delay_after=0.25, label="【剧情跳过】CTRL勾选不再提示")
-            self.ctx.input.click_area_rel(0.55, 0.73, 0.77, 0.79, delay_after=1.0, label="【剧情跳过】点击橙色確認")
+                self.ctx.input.click_area_rel(0.55, 0.73, 0.77, 0.79, delay_after=1.0, label="【剧情跳过】点击橙色確認")
+            else:
+                # 通用跳过确认弹窗（如面具刻印/卡牌转换/奖励跳过）：橙色【確認】在 y=0.632，优先按 ENTER
+                if not self.ctx.input.tap_action("confirm", delay_after=1.0, label="【跳过确认】ENTER確認"):
+                    self.ctx.input.click_rel(0.660, 0.632, delay_after=1.0, label="【跳过确认】点击橙色確認")
             return True
 
         # 故事/体验关卡开局「角色指南 / 戰鬥員說明」全屏弹窗（如 達莉亞 疊加上限增加 + 右上角 [X]）-> 立即点击 [X] 关闭
@@ -1162,6 +1167,27 @@ class SceneRouter:
             self._record(state, f"safety:obtain_codex_pick_{_best_ci + 1}")
             self.ctx.input.click_rel(_card_x, 0.520, delay_after=0.55, label=f"【獲得法典】选中第{_best_ci + 1}张法典")
             self.ctx.input.click_rel(0.875, 0.915, delay_after=1.4, label="【獲得法典】点击確認")
+            return True
+
+        # 02 虛像劇場专属：人格面具卡牌刻印（「為人格面具卡牌賦予新的刻印效果。」）
+        if any(k in text_corpus for k in ("人格面具卡牌刻印", "為人格面具卡牌", "为人格面具卡牌", "要刻印人格面具")):
+            _now_mi = time.time()
+            _prev_mi = float(getattr(self, "_mask_imprint_last_ts", 0.0))
+            _tries = (int(getattr(self, "_mask_imprint_tries", 0)) + 1) if (_now_mi - _prev_mi < 12.0) else 1
+            self._mask_imprint_last_ts = _now_mi
+            self._mask_imprint_tries = _tries
+            self._record(state, f"safety:mask_imprint_try_{_tries}")
+            if _tries <= 3:
+                _order = ((0.080, 0.545, "2号位"), (0.080, 0.695, "3号位"), (0.080, 0.395, "1号位"))
+                _hx, _hy, _hname = _order[_tries - 1]
+                logger.info(f"【02 虛像劇場 -> 人格面具刻印】尝试选择左侧 {_hname} ({_hx:.3f}, {_hy:.3f}) 并按 ENTER/点击【確認】 (第{_tries}次)...")
+                self.ctx.input.click_rel(_hx, _hy, delay_after=0.5, label=f"【面具刻印】选中{_hname}")
+                if not self.ctx.input.tap_action("confirm", delay_after=1.2, label="【面具刻印】ENTER確認"):
+                    self.ctx.input.click_rel(0.895, 0.918, delay_after=1.2, label="【面具刻印】点击確認")
+            else:
+                logger.warning("【02 虛像劇場 -> 人格面具刻印】尝试 3 位角色均未推进 -> 点击【跳過】(0.715, 0.918)...")
+                self._mask_imprint_tries = 0
+                self.ctx.input.click_rel(0.715, 0.918, delay_after=1.2, label="【面具刻印】点击跳過")
             return True
 
         # 新赛季「關於不朽的假說」通关结算【選擇保存材料 (0/1)】界面
