@@ -1553,11 +1553,23 @@ class SceneRouter:
         )
 
         if has_dice_kw:
-            logger.info("【掷骰检定】检测到局内掷骰判定画面 -> 按 ENTER 完成检定...")
+            tries = int(getattr(self, "_dice_roll_tries", 0)) + 1
+            self._dice_roll_tries = tries
             self._record(state, "safety:dice_roll")
-            if not self.ctx.input.tap_action("confirm", delay_after=1.2, label="【掷骰】ENTER确认"):
-                self.ctx.input.click_rel(0.50, 0.46, delay_after=1.2, label="【掷骰】点击中央骰子")
+            if tries % 2 == 1:
+                logger.info("【掷骰检定】检测到局内掷骰判定画面 (第%d次) -> 点击中央骰子(0.50, 0.46)并按 ENTER...", tries)
+                self.ctx.input.click_rel(0.50, 0.46, delay_after=0.35, label="【掷骰】点击中央骰子")
+                self.ctx.input.tap_action("confirm", delay_after=1.0, label="【掷骰】ENTER确认")
+            elif tries % 4 == 2:
+                logger.info("【掷骰检定】检测到局内掷骰判定画面 (第%d次) -> 点击 Tap 提示区(0.50, 0.68)...", tries)
+                self.ctx.input.click_rel(0.50, 0.68, delay_after=1.2, label="【掷骰】点击Tap提示区")
+            else:
+                logger.info("【掷骰检定】检测到局内掷骰判定画面 (第%d次) -> 发送 SPACE 并点击空白处(0.50, 0.80)...", tries)
+                self.ctx.input.send_key(0x20, delay_after=0.35, label="【掷骰】SPACE确认")
+                self.ctx.input.click_rel(0.50, 0.80, delay_after=1.0, label="【掷骰】点击空白处")
             return True
+        if getattr(self, "_dice_roll_tries", 0):
+            self._dice_roll_tries = 0
 
         # -------------------------------------------------------------
         # Universal Safety Check: 移除卡牌事件画面（請選擇1張欲移除的卡牌 / 德朗商店删牌）
@@ -2604,10 +2616,10 @@ class SceneRouter:
         _has_narration_punct = any(p in (text_corpus or "") for p in ("。", "！", "？", "…", "......", "，", "；", "："))
         _has_ctrl = "CTRL" in (text_corpus or "").upper()
         _has_ctrl_or_punct = _has_ctrl or _has_narration_punct
-        _is_map_dialog_tie = _top2_scenes == {SceneType.ROGUELIKE_MAP, SceneType.CUTSCENE_DIALOG}
+        _is_map_dialog_tie = _top2_scenes == {SceneType.ROGUELIKE_MAP.value, SceneType.CUTSCENE_DIALOG.value}
         _is_dialog_top_narration = (
             bool(_top2)
-            and _top2[0][0] == SceneType.CUTSCENE_DIALOG
+            and _top2[0][0] == SceneType.CUTSCENE_DIALOG.value
             and _top2[0][1] >= 45.0
             and (_has_narration_punct or _has_space_like)
         )
