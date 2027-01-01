@@ -1999,13 +1999,28 @@ class NodeDecisionEngine:
                 )
 
                 # 卡死检测 + 升级阶梯：统一走 logic/action_runner（选级规则 min(stuck, n-1)、封顶）
+                # 若在 20s 内反复回到完全相同的一组气泡（如 F1 -> 事件选项1 -> 回到同房间 F1 的 A↔B 往返），
+                # 递增重访计数，强制升级到下一个交互点（如 F2）打破死循环。
+                _now_b = time.time()
+                _b_sig = (len(bubbles), tuple((round(b['rx'], 1), round(b['ry'], 1)) for b in bubbles[:3]))
+                _prev_sig = getattr(self, "_bubble_revisit_sig", None)
+                _prev_ts = float(getattr(self, "_bubble_revisit_ts", 0.0) or 0.0)
+                if _prev_sig == _b_sig and (_now_b - _prev_ts) <= 20.0:
+                    _revisit = int(getattr(self, "_bubble_revisit_streak", 0)) + 1
+                else:
+                    _revisit = 0
+                self._bubble_revisit_sig = _b_sig
+                self._bubble_revisit_ts = _now_b
+                self._bubble_revisit_streak = _revisit
+                _eff_stuck = max(stuck, _revisit)
+
                 ladder = self._build_bubble_ladder(bubbles, h, w)
                 n_steps = ladder.n
 
                 def _on_pick(idx: int, label: str) -> None:
-                    if stuck > 0 and idx > 0:
+                    if _eff_stuck > 0 and idx > 0:
                         logger.warning(
-                            f"【局内探索】同一画面已停留 {idx} 轮，上次点击无效 -> 升级措施 "
+                            f"【局内探索】同一画面/气泡已停留或重访 {_eff_stuck} 轮 -> 升级措施 "
                             f"[{idx + 1}/{n_steps}]: {label}（气泡: {coords_text}）"
                         )
                     else:
@@ -2017,7 +2032,7 @@ class NodeDecisionEngine:
                         )
                     self._draw_bubble_overlay(bubbles)
 
-                ladder.escalate(stuck, on_pick=_on_pick)
+                ladder.escalate(_eff_stuck, on_pick=_on_pick)
                 return True
 
         # 5. If orange leave button is visible, click to leave
