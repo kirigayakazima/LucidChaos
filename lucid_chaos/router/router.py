@@ -2601,7 +2601,9 @@ class SceneRouter:
         _all_scores = getattr(res, "all_scores", None) or {}
         _top2 = sorted(_all_scores.items(), key=lambda kv: kv[1], reverse=True)[:2]
         _top2_scenes = {k for k, v in _top2 if v >= 45.0}
-        _has_hp_ratio = bool(re.search(r"\d{2,5}\s*/\s*\d{2,5}", text_corpus or ""))
+        _has_hp_ratio = bool(re.search(r"\d{2,5}\s*/\s*\d{2,5}", text_corpus or "")) or (
+            "CTRL" in (text_corpus or "").upper() and bool(re.search(r"\b\d{6,9}\b", text_corpus or ""))
+        )
         _no_action_words = not any(
             w in (text_corpus or "").upper()
             for w in (
@@ -2611,7 +2613,7 @@ class SceneRouter:
         )
         _has_space_like = any(
             tok in (text_corpus or "").upper()
-            for tok in ("SPACE", "SFACE", "5PACE", "SPACF", "SPAGE", "SRACE")
+            for tok in ("SPACE", "SFACE", "5PACE", "SPACF", "SPAGE", "SRACE", "EPACE", "CSPACE")
         )
         _has_narration_punct = any(p in (text_corpus or "") for p in ("。", "！", "？", "…", "......", "，", "；", "："))
         _has_ctrl = "CTRL" in (text_corpus or "").upper()
