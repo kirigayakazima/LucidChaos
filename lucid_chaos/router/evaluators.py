@@ -633,9 +633,18 @@ class SceneEvaluators:
         score = 0.0
         h, w = img_bgr.shape[:2]
 
-        # Veto if this is an event choice bubble with "分享資訊" or "所選戰鬥員"
-        if any(k in text_corpus for k in ["分享資訊", "分享资讯", "所選戰鬥員", "所选战斗员"]):
+        # Veto if this is an event choice bubble with "分享資訊" or "所選戰鬥員" or "隨機戰鬥員" (e.g. 可疑的大鍋)
+        if any(k in text_corpus for k in [
+            "分享資訊", "分享资讯", "所選戰鬥員", "所选战斗员",
+            "隨機戰鬥員", "随机战斗员", "隨机戰鬥員", "随機戰鬥員", "随機戟", "隨機戟",
+        ]):
             return 0.0, {"veto": "event_choice_text"}
+
+        # Veto: 若无明确选人提示词（請選擇/欲獲得/欲得/欲獲）却命中 >=2 个事件奖励词，直接否决（防止「可疑的大鍋」等事件选项含「戰鬥員」+「靈光一閃」误判）
+        _has_hero_prompt = any(k in text_corpus for k in ("欲獲得", "欲获得", "請選擇", "请选择", "撑欲瘦得", "摆欲得", "摆欲", "欲得", "欲獲"))
+        _event_reward_words_early = ("最大HP", "友軍", "壓力", "压力", "減少", "减少", "增加", "稀有", "傳說", "传说", "裝備", "装备", "隨機", "随機", "随机", "獲得裝備", "获得装备", "翻倒", "品嘗", "跟隨")
+        if not _has_hero_prompt and sum(1 for k in _event_reward_words_early if k in text_corpus) >= 2:
+            return 0.0, {"veto": "event_choice_rewards"}
 
         # Veto: 卡牌奖励分配界面不是灵光一闪选人
         if any(k in text_corpus for k in ["欲領取", "欲领取", "欲取卡牌", "撑欲取", "撐欲取", "領取卡牌", "领取卡牌"]):

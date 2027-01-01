@@ -1,8 +1,8 @@
 {
-  "mode": "galaxy_disaster",
+  "mode": "system_zero",
   "run_control": {
     "run_mode": "loop",
-    "max_runs": 2,
+    "max_runs": 0,
     "_note": "run_mode: 'single'=非循环模式(打完1局自动退出), 'loop'=循环模式(达到 max_runs 局上限后退出，0=不限)"
   },
   "overlay": {
@@ -13,7 +13,7 @@
     "process_name": "ssr-stove-shield.exe"
   },
   "system_zero": {
-    "target_codex": 1,
+    "target_codex": 2,
     "event_only": false,
     "_note": "target_codex: 1=01号法典, 2=02号法典, 3=03号法典"
   },

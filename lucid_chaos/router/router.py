@@ -851,10 +851,24 @@ class SceneRouter:
         # -------------------------------------------------------------
         from ..logic.battle_manager import BattleManager as _BM
         if _BM.is_attack_enter_screen(raw_img, state):
-            logger.info("【战斗攻击】检测到屏幕中央「⚔ 攻擊 / [ENTER]」攻击确认按钮 -> 发送 ENTER 发起攻击...")
+            _atk_now = time.time()
+            _atk_prev_ts = float(getattr(self, "_attack_enter_last_ts", 0.0))
+            _atk_streak = (int(getattr(self, "_attack_enter_streak", 0)) + 1) if (_atk_now - _atk_prev_ts < 4.0) else 1
+            self._attack_enter_last_ts = _atk_now
+            self._attack_enter_streak = _atk_streak
             self._record(state, "safety:battle_attack_enter")
-            if not self.ctx.input.tap_action("confirm", delay_after=1.0, label="【战斗】ENTER攻击"):
+            if _atk_streak <= 2:
+                logger.info(f"【战斗攻击】检测到屏幕中央「⚔ 攻擊 / [ENTER]」攻击确认按钮 (第{_atk_streak}次) -> 发送 ENTER 发起攻击...")
+                if not self.ctx.input.tap_action("confirm", delay_after=1.0, label="【战斗】ENTER攻击"):
+                    self.ctx.input.click_rel(0.500, 0.825, delay_after=1.0, label="【战斗】点击攻擊按钮")
+            elif _atk_streak == 3:
+                logger.warning("【战斗攻击】ENTER 连续 2 次未消费 -> 改为直接点击中央【⚔ 攻擊】(0.500, 0.825)...")
                 self.ctx.input.click_rel(0.500, 0.825, delay_after=1.0, label="【战斗】点击攻擊按钮")
+            else:
+                logger.warning("【战斗攻击】攻击确认框连续 3 次未退出 -> 按 ESC / 点击右下取消选靶，避免卡死...")
+                self._attack_enter_streak = 0
+                if not self.ctx.input.tap_action("cancel", delay_after=1.0, label="【战斗】ESC取消选靶"):
+                    self.ctx.input.click_rel(0.916, 0.835, delay_after=1.0, label="【战斗】点击取消选靶")
             return True
 
         # -------------------------------------------------------------
@@ -2048,7 +2062,8 @@ class SceneRouter:
             if "路由" not in t and not (t.startswith("【") and ("分" in t or "%" in t or "％" in t))
         )
 
-        is_treatment_screen = (
+        _is_codex_ctx = any(w in clean_corpus for w in ["法典", "零號系統", "零号系统"])
+        is_treatment_screen = (not _is_codex_ctx) and (
             (any(w in clean_corpus for w in ["治療中心", "治疗中心"]) and any(w in clean_corpus for w in ["消除記憶", "消除记忆", "諮商", "咨询", "深層創傷", "深层创伤", "戰鬥員", "战斗员"]))
             or any(w in clean_corpus for w in ["損壞資料", "损坏资料", "即將消滅", "即将消灭", "無法復原", "无法复原", "以解除深層創傷", "以解除深层创伤"])
             or (any(w in clean_corpus for w in ["消除記憶", "消除记忆"]) and any(w in clean_corpus for w in ["諮商", "咨询", "艦長", "舰长", "取消", "費用"]))
@@ -2276,6 +2291,11 @@ class SceneRouter:
             return True
 
         elif res.scene == SceneType.GALAXY_DISASTER:
+            if self.config.get("mode") == "system_zero":
+                logger.info("【模式纠偏 -> 零号系统】当前误在【银河系灾害】赛季页面 -> 按 ESC / 点击左上角返回退出，前往【零號系統】...")
+                if not self.ctx.input.tap_action("cancel", delay_after=1.2, label="【模式纠偏】退出银河系灾害(ESC)"):
+                    self.ctx.input.click_rel(0.040, 0.055, delay_after=1.2, label="【模式纠偏】点击左上返回")
+                return True
             if any(k in text_corpus for k in ["新賽季", "新赛季", "賽季威力", "赛季威力", "賽季限定", "赛季限定", "賽季組成", "赛季组成"]):
                 logger.info("【流程进度 -> 银河系灾害】检测到新赛季介绍弹窗，点击底部中央【確認】...")
                 confirm_t = next((t for t in (ocr_targets or []) if any(k in getattr(t, "text", "") for k in ["確認", "确认"]) and getattr(t, "center_rel", (0, 0))[1] > 0.80), None)
@@ -2535,9 +2555,30 @@ class SceneRouter:
                 "離開", "离开", "獲得", "获得", "結束回合", "结束回合", "點數", "点数", "手牌",
             )
         )
-        if _top2_scenes == {SceneType.ROGUELIKE_MAP, SceneType.CUTSCENE_DIALOG} and _has_hp_ratio and "CTRL" in (text_corpus or "").upper() and _no_action_words:
+        _has_space_like = any(
+            tok in (text_corpus or "").upper()
+            for tok in ("SPACE", "SFACE", "5PACE", "SPACF", "SPAGE", "SRACE")
+        )
+        _has_narration_punct = any(p in (text_corpus or "") for p in ("。", "！", "？", "…", "......", "，", "；", "："))
+        _has_ctrl = "CTRL" in (text_corpus or "").upper()
+        _has_ctrl_or_punct = _has_ctrl or _has_narration_punct
+        _is_map_dialog_tie = _top2_scenes == {SceneType.ROGUELIKE_MAP, SceneType.CUTSCENE_DIALOG}
+        _is_dialog_top_narration = (
+            bool(_top2)
+            and _top2[0][0] == SceneType.CUTSCENE_DIALOG
+            and _top2[0][1] >= 45.0
+            and (_has_narration_punct or _has_space_like)
+        )
+        _is_inroom_bubble_narration = (
+            _has_hp_ratio
+            and _has_ctrl
+            and (_has_narration_punct or _has_space_like)
+            and _no_action_words
+            and (not _top2 or _top2[0][1] < 60.0)
+        )
+        if ((_is_map_dialog_tie or _is_dialog_top_narration) and _has_hp_ratio and _has_ctrl_or_punct and _no_action_words) or _is_inroom_bubble_narration:
             self._unknown_streak = 0
-            logger.info("【低分差自救】MAP_NAVIGATION vs DIALOG 并列且顶栏有 HP/CTRL、无 ENTER/选项 -> 补发 SPACE 推进气泡对白...")
+            logger.info("【低分差自救】检测到气泡/旁白对白（顶栏有 HP、无 ENTER/选项，OCR 漏读 SPACE/CTRL）-> 补发 SPACE 推进...")
             self._record(state, "safety:map_dialog_tie_space")
             if not self.ctx.input.tap_action("advance_dialogue", delay_after=0.65, label="【对白自救】补发SPACE"):
                 self.ctx.input.send_key(0x20, delay_after=0.65, label="【对白自救】补发SPACE直发")
