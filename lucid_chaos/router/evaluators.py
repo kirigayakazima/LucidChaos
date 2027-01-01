@@ -543,6 +543,15 @@ class SceneEvaluators:
                                           "命谨", "命謹", "欲適用的命運", "欲适用的命运", "撰摆您的命", "選擇命運", "选择命运")):
             return 0.0, {"veto": "fate_select_screen"}
 
+        # 否决：右下角明确有 [SPACE] 翻页提示的旁白/剧情台词（即使台词正文含「信用點」「裝備」等词，
+        # 也绝不是选项框！实锤 20270101-173146「只默默地遞出了信用點數。」+ SPACE）。
+        if any(
+            t.center_rel[0] >= 0.80 and t.center_rel[1] >= 0.78
+            and any(sp in t.text.upper() for sp in ("SPACE", "SFACE", "5PACE", "SPACF"))
+            for t in ocr_targets
+        ):
+            return 0.0, {"veto": "narration_space_prompt_present"}
+
         # Feature 1: Option dialogue bubbles in lower half [0.65 <= ry <= 0.95, 0.10 <= rx <= 0.90]
         choice_targets = [t for t in ocr_targets if 0.65 <= t.center_rel[1] <= 0.95 and 0.10 <= t.center_rel[0] <= 0.90]
         # 关键字表（真机补充）：`事件/觸發/触发/互動/互动` 是**局内交互提示框**最常见的词。
