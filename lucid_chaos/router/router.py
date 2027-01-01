@@ -1556,17 +1556,21 @@ class SceneRouter:
             tries = int(getattr(self, "_dice_roll_tries", 0)) + 1
             self._dice_roll_tries = tries
             self._record(state, "safety:dice_roll")
-            if tries % 2 == 1:
+            slot = (tries - 1) % 4
+            if slot == 0:
                 logger.info("【掷骰检定】检测到局内掷骰判定画面 (第%d次) -> 点击中央骰子(0.50, 0.46)并按 ENTER...", tries)
-                self.ctx.input.click_rel(0.50, 0.46, delay_after=0.35, label="【掷骰】点击中央骰子")
-                self.ctx.input.tap_action("confirm", delay_after=1.0, label="【掷骰】ENTER确认")
-            elif tries % 4 == 2:
+                self.ctx.input.click_rel(0.50, 0.46, delay_after=0.45, label="【掷骰】点击中央骰子")
+                self.ctx.input.tap_action("confirm", delay_after=1.1, label="【掷骰】ENTER确认")
+            elif slot == 1:
+                logger.info("【掷骰检定】检测到局内掷骰判定画面 (第%d次) -> 点击 ENTER 按钮(0.50, 0.77)...", tries)
+                self.ctx.input.click_rel(0.50, 0.77, delay_after=1.2, label="【掷骰】点击ENTER按钮")
+            elif slot == 2:
                 logger.info("【掷骰检定】检测到局内掷骰判定画面 (第%d次) -> 点击 Tap 提示区(0.50, 0.68)...", tries)
                 self.ctx.input.click_rel(0.50, 0.68, delay_after=1.2, label="【掷骰】点击Tap提示区")
             else:
-                logger.info("【掷骰检定】检测到局内掷骰判定画面 (第%d次) -> 发送 SPACE 并点击空白处(0.50, 0.80)...", tries)
-                self.ctx.input.send_key(0x20, delay_after=0.35, label="【掷骰】SPACE确认")
-                self.ctx.input.click_rel(0.50, 0.80, delay_after=1.0, label="【掷骰】点击空白处")
+                logger.info("【掷骰检定】检测到局内掷骰判定画面 (第%d次) -> 发送 SPACE 并点击中央骰子(0.50, 0.46)...", tries)
+                self.ctx.input.send_key(0x20, delay_after=0.45, label="【掷骰】SPACE确认")
+                self.ctx.input.click_rel(0.50, 0.46, delay_after=1.1, label="【掷骰】点击中央骰子")
             return True
         if getattr(self, "_dice_roll_tries", 0):
             self._dice_roll_tries = 0
