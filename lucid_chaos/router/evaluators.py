@@ -465,6 +465,13 @@ class SceneEvaluators:
         if any(w in text_corpus for w in ["夢境模式", "梦境模式", "治療中心", "治疗中心", "消除記憶", "消除记忆", "德朗商店", "售罄", "售馨", "剩餘次", "剩余次", "移除卡牌", "F5"]):
             return 0.0, {"veto": "dream_treatment_or_shop_screen", "cyan_ratio": round(cyan_ratio, 4)}
 
+        # Veto: 无小地图模板且无右侧青色箭头的纯蓝场景内旁白/气泡对白（如「肉鋪主人歪著頭…。」+ SPACE）
+        if best_map < 0.65 and _arrow_max < 0.75:
+            if any(p in text_corpus for p in ("。", "......", "……")) and not any(
+                w in text_corpus for w in ("進入", "进入", "路線", "路线", "區域", "区域")
+            ):
+                return 0.0, {"veto": "inroom_narration_without_minimap_or_arrow", "cyan_ratio": round(cyan_ratio, 4)}
+
         # Veto: 页面切换时的纯白菱形斜切转场遮罩（如 大厅 -> 银河系灾害 载入瞬间）：
         # 实测 20261208-183506 左侧纯白像素 24.17%、小地图模板分仅 0.595(<0.65)；真实选路图左侧纯白 <= 2.89%
         crop_left = img_bgr[:int(0.85 * h), :int(0.30 * w)]
