@@ -357,6 +357,15 @@ class SceneEvaluators:
         if _rp:
             return 0.0, {"veto": f"roster_or_profile_screen:{_rp_ev.get('kind', '')}", "cyan_ratio": 0.0}
 
+        # Feature 0: 【競技場】特殊未知區域（左下角小地圖被干擾顯示「此區域無法接收到夢境號的訊號。」，
+        # OCR 常誤讀為「夢境号的号號」，右側僅有單一 [?] + 藍箭頭 [1]）。
+        _tc = text_corpus or ""
+        if any(k in _tc for k in (
+            "無法接收到夢境", "无法接收到梦境", "夢境號", "梦境号", "夢境号",
+            "無法接收", "无法接收",
+        )) and ("CTRL" in _tc.upper() or bool(re.search(r"\d{2,5}\s*/\s*\d{2,5}", _tc))):
+            return 95.0, {"reason": "no_signal_arena_map", "cyan_ratio": 0.0}
+
         # Feature 1: Mini-map in bottom-left [0.62*h:0.98*h, 0.01*w:0.42*w]
         # 取「节点模板里的最高分」，不要只看 SWORD 一个：
         # 实测某张选路图上 SWORD 只打到 0.633（差 0.017 没过 0.65 阈值），
