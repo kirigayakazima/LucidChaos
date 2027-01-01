@@ -1055,6 +1055,37 @@ class NodeDecisionEngine:
             self.ctx.input.click_area_rel(c1, c2, c3, c4, delay_after=1.5, label=f"【{tag}】确认")
         return True
 
+    def _skip_convert_card(self, raw_img: Optional[np.ndarray]) -> bool:
+        """转换卡牌界面跳过：若中央「跳過後將無法獲得獎勵。確定要跳過嗎？」弹窗已出现（OCR 可能漏读），改按 ENTER / 点击橙色【確認】，不再连按 F1。"""
+        modal_open = False
+        if raw_img is not None and getattr(raw_img, "size", 0) > 0:
+            h, w = raw_img.shape[:2]
+            band = raw_img[int(h * 0.30):int(h * 0.54), int(w * 0.15):int(w * 0.85)]
+            btn = raw_img[int(h * 0.59):int(h * 0.67), int(w * 0.51):int(w * 0.83)]
+            if band.size > 0 and btn.size > 0:
+                dark_ratio = float(np.mean(cv2.cvtColor(band, cv2.COLOR_BGR2GRAY) < 40))
+                hsv = cv2.cvtColor(btn, cv2.COLOR_BGR2HSV)
+                orange_px = int(np.count_nonzero((hsv[:, :, 0] >= 8) & (hsv[:, :, 0] <= 24) & (hsv[:, :, 1] >= 130) & (hsv[:, :, 2] >= 160)))
+                orange_ratio = orange_px / max(1, btn.shape[0] * btn.shape[1])
+                modal_open = (dark_ratio >= 0.70 and orange_ratio >= 0.35)
+        if modal_open:
+            logger.warning("【转换卡牌】检测到中央跳过确认弹窗（深色遮罩+橙色【確認】按钮） -> 按 ENTER 確認跳过，不再重按 F1...")
+            self._convert_f1_streak = 0
+            if not self.ctx.input.tap_action("confirm", delay_after=1.2, label="【转换卡牌】确认跳过(ENTER)"):
+                self.ctx.input.click_rel(0.660, 0.632, delay_after=1.2, label="【转换卡牌】点击確認跳过")
+            return True
+        streak = int(getattr(self, "_convert_f1_streak", 0))
+        if streak >= 2:
+            logger.warning(f"【转换卡牌】已连续按 F1 {streak} 次仍未关闭 -> 兜底按 ENTER 確認跳过...")
+            self._convert_f1_streak = 0
+            if not self.ctx.input.tap_action("confirm", delay_after=1.2, label="【转换卡牌】兜底确认(ENTER)"):
+                self.ctx.input.click_rel(0.660, 0.632, delay_after=1.2, label="【转换卡牌】兜底点击確認")
+            return True
+        self._convert_f1_streak = streak + 1
+        logger.info("【转换卡牌】检测到「請選擇1張欲轉換的卡牌」界面 -> 按规则按 F1 跳过，不污染卡组...")
+        self.ctx.input.send_key(0x70, delay_after=1.2, label="【转换卡牌】跳过(F1)")
+        return True
+
     def handle_epiphany_selection(self, state: GameState, raw_img: Optional[np.ndarray] = None) -> bool:
         """
         选牌界面（灵光一闪 3选1 / 卡牌獎勵「請選擇1張欲獲得的卡牌」）:
@@ -1075,9 +1106,7 @@ class NodeDecisionEngine:
 
         # 0. 卡组转换（「請選擇1張欲轉換的卡牌」）：必须早于神闪颜色检测，防止卡组中的金框卡牌触发误选！
         if any(k in text_corpus_ep for k in ("欲轉換的卡牌", "欲转换的卡牌", "欲轉換", "欲转换")):
-            logger.info("【转换卡牌】检测到「請選擇1張欲轉換的卡牌」界面 -> 按规则直接按 F1 跳过，不污染卡组...")
-            self.ctx.input.send_key(0x70, delay_after=1.2, label="【转换卡牌】跳过(F1)")
-            return True
+            return self._skip_convert_card(raw_img)
 
         is_deck_grid_pick = any(
             k in text_corpus_ep
@@ -1231,9 +1260,7 @@ class NodeDecisionEngine:
         )
 
         if is_convert_card:
-            logger.info("【转换卡牌】检测到「請選擇1張欲轉換的卡牌」界面 -> 按规则直接按 F1 跳过，不污染卡组...")
-            self.ctx.input.send_key(0x70, delay_after=1.2, label="【转换卡牌】跳过(F1)")
-            return True
+            return self._skip_convert_card(raw_img)
 
         if is_trigger_epiphany_card:
             kind_cn = "复制卡牌" if is_copy_card else "触发灵光一闪选牌"
