@@ -1816,6 +1816,21 @@ class NodeDecisionEngine:
         if raw_img is not None:
             choices = self.get_event_choices(raw_img, state)
             if choices:
+                # 防止 A↔B 事件往返死循环（如 选项1 -> 对话 -> 回到同房间再弹完全相同的选项框导致 stuck 归 0）：
+                # 若 20s 内再次遇到相同选项集合且 >=2 项，递增重访计数，强制轮换到下一个选项！
+                _now_ec = time.time()
+                _ec_sig = tuple(c['text'][:8] for c in choices[:3])
+                _prev_ec_sig = getattr(self, "_evt_choice_sig", None)
+                _prev_ec_ts = float(getattr(self, "_evt_choice_ts", 0.0) or 0.0)
+                if len(choices) >= 2 and _prev_ec_sig == _ec_sig and (_now_ec - _prev_ec_ts) <= 20.0:
+                    _ec_revisit = int(getattr(self, "_evt_choice_revisit", 0)) + 1
+                else:
+                    _ec_revisit = 0
+                self._evt_choice_sig = _ec_sig
+                self._evt_choice_ts = _now_ec
+                self._evt_choice_revisit = _ec_revisit
+                _eff_ec_stuck = max(stuck, _ec_revisit)
+
                 carve_left_until = getattr(self, "_memory_carve_left_until", 0.0)
                 if carve_left_until > time.time() and len(choices) >= 2 and any("雕琢" in c['text'] for c in choices):
                     exit_choices = [
@@ -1829,18 +1844,18 @@ class NodeDecisionEngine:
                     idx = choices.index(chosen)
                 else:
                     prio = [c for c in choices if c['priority'] >= 50]   # 确认 / 灵光一闪 / 装备
-                    if prio:
+                    if prio and _ec_revisit == 0:
                         n = min(len(prio), 3)
-                        idx = min(stuck, n - 1)
+                        idx = min(_eff_ec_stuck, n - 1)
                         chosen = prio[idx]
                         why = f"按优先级 [{chosen['tag']}]" + (f" (第{idx + 1}/{n}项)" if n > 1 else "")
                     else:
-                        # 主人规则：1 个就直接点；多个先点第 1 个；同一幕卡住就依次改点第 2、第 3 个（最多 3 个）
+                        # 主人规则：1 个就直接点；多个先点第 1 个；同一幕卡住或重访就依次改点第 2、第 3 个（最多 3 个）
                         n = min(len(choices), 3)
-                        idx = min(stuck, n - 1)
+                        idx = min(_eff_ec_stuck, n - 1)
                         chosen = choices[idx]
-                        why = f"事件框第 {idx + 1}/{n} 个" + ("（上一轮点击后画面未变，轮换中）" if idx > 0 else "")
-                if min(stuck, min(len(choices), 3) - 1) > 0:
+                        why = f"事件框第 {idx + 1}/{n} 个" + ("（上一轮点击后画面未变或重访，轮换中）" if idx > 0 else "")
+                if min(_eff_ec_stuck, min(len(choices), 3) - 1) > 0:
                     logger.warning(f"【局内事件轮换】检测到 {len(choices)} 个选项，{why} 尝试第 {idx + 1} 项: "
                                    f"[{chosen['tag']}] \"{chosen['text']}\" (得分: {chosen['priority']})，"
                                    f"点击坐标 ({chosen['rx']:.3f}, {chosen['ry']:.3f})...")
